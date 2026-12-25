@@ -354,7 +354,10 @@ Vercel প্রজেক্ট → **Settings → Domains** → আপনার
 
 | ফাইল/ফোল্ডার | কী |
 |---|---|
-| `src/App.tsx` | পুরো সাইটের ডিজাইন ও পেজ (React) — লগইন পেজসহ |
+| `src/App.tsx` | সাইটের ডিজাইন ও পেজ (React) — লগইন পেজসহ |
+| `src/AdminView.tsx` | অ্যাডমিন প্যানেল — শুধু `/admin` খুললেই লোড হয় (lazy), সাধারণ visitor-এর প্রথম load-এ আসে না |
+| `src/shared.tsx` | App ও AdminView-এর যৌথ ছোট অংশ (auth context, avatar, badge ইত্যাদি) |
+| `src/categoryImages.ts` + `categoryImagesData.ts` | ক্যাটাগরির ছবি (640px WebP) — পেজ render-এর পর আলাদা chunk-এ lazy লোড হয় |
 | `src/api.ts` | ডেটা + Auth লেয়ার — Supabase মোড আর ডেমো fallback, দুটোই এখানে |
 | `supabase/schema.sql` | Supabase SQL Editor-এ পেস্ট করার ফাইল (টেবিল + RLS + শুরুর ডেটা) |
 | `.env.example` | env var-এর নামের নমুনা |
@@ -376,3 +379,14 @@ npm run build                # প্রোডাকশন বিল্ড (dist
 `http://localhost:5173/**` যোগ করা থাকতে হবে (ধাপ ৪)।
 `.env.local` ফাইলটা GitHub-এ আপলোড করবেন না (`.gitignore`-এ বাদ দেওয়া আছে)।
 env না দিলে লোকালেও ডেমো মোডে চলবে।
+
+## Speed optimization (2026-12-25)
+
+Browsing ও story ধীর লাগায় এই optimization করা হয়েছে — **কোনো নতুন SQL লাগবে না**:
+
+- প্রথম load-এর JS: ১,৯২৬ KB → ৭১২ KB (gzip ১,০৭১ KB → ১৯২ KB); `index.html` ৪৮ KB → ২.৫ KB (favicon ছোট করা)।
+- ক্যাটাগরির ছবি ৯৬০px JPEG → 640px WebP (৮৭২ KB → ২১৯ KB) এবং আলাদা lazy chunk-এ; অ্যাডমিন প্যানেলও lazy chunk।
+- Scroll করলে পুরো app re-render বন্ধ (শুধু boolean state); data cache (staleTime 30s) যাতে পেজ বদলে ফিরে এলে আবার load না হয়।
+- হোম data-তে সবার cover ছবি আর আসে না — profile খুললেই শুধু সেই cover আসে; দরকারি column-ই select, story likes/settings parallel fetch।
+- Story: পরের story-র ছবি preload, progress bar transform-ভিত্তিক, নতুন story ছবি 900px-এ compress।
+- Font CSS `@import`-এর বদলে `index.html` থেকে preconnectসহ parallel লোড; `/assets/`-এ immutable cache header।

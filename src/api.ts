@@ -526,6 +526,12 @@ const localApi = {
     };
   },
 
+  async getMemberCover(args: { username: string }) {
+    const db = load();
+    const m = db.members.find((x) => x.username === args.username);
+    return { coverUrl: m?.coverUrl ?? null };
+  },
+
   async getPost(args: { id: number }) {
     const db = load();
     const post = db.posts.find((p) => p.id === args.id);
@@ -878,6 +884,20 @@ async function sb<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T;
 }
 const sbGet = <T,>(path: string) => sb<T>(path);
+// Fetch only the columns the UI needs (cover photos are big base64 and
+// used to ride along on every home load). If an install has not run a
+// newer SQL update yet, a named column may not exist — fall back to
+// select=* so the site keeps working exactly as before.
+async function sbGetLight<T>(lightPath: string, fullPath: string): Promise<T> {
+  try { return await sbGet<T>(lightPath); }
+  catch { return sbGet<T>(fullPath); }
+}
+const MEMBER_COLS =
+  "id,user_id,name,username,role,bio,color,points,joined_at,banned,avatar_url";
+const POST_COLS =
+  "id,member_id,user_id,category,title,excerpt,body,thumb_text,gradient,image_url,views,base_likes,featured,created_at,status";
+const STORY_COLS = "id,member_id,user_id,text,gradient,image_url,created_at";
+const QUESTION_COLS = "id,member_id,user_id,title,category,base_votes,views,created_at";
 async function sbInsert<T>(table: string, row: Record<string, unknown>): Promise<T> {
   const rows = await sb<T[]>(table, {
     method: "POST",
@@ -989,27 +1009,36 @@ const supabaseApi = {
   async getHome(_args: Record<string, never>) {
     const auth = await getAuthState();
     const uid = auth.user?.id ?? null;
-    const [memberRows, postRows, commentRows, questionRows, answerRows, storyRows, likeRows, voteRows] =
+    // Everything in parallel, only the columns the UI uses. Members
+    // come without cover_url (a big base64 photo per member); the
+    // profile page fetches its own cover via getMemberCover().
+    // Story likes live in story_likes (update-2026-12-25.sql); if that
+    // SQL has not run yet the table is missing — fall back to no likes
+    // instead of breaking the home feed.
+    const [memberRows, postRows, commentRows, questionRows, answerRows, storyRows, likeRows, voteRows, storyLikeRows, settings] =
       await Promise.all([
-        sbGet<MemberRow[]>("members?select=*&order=points.desc"),
-        sbGet<PostRow[]>("posts?select=*&order=created_at.desc"),
+        sbGetLight<MemberRow[]>(
+          `members?select=${MEMBER_COLS}&order=points.desc`,
+          "members?select=*&order=points.desc"),
+        sbGetLight<PostRow[]>(
+          `posts?select=${POST_COLS}&order=created_at.desc`,
+          "posts?select=*&order=created_at.desc"),
         sbGet<Array<{ post_id: number }>>("comments?select=post_id"),
-        sbGet<QuestionRow[]>("questions?select=*&order=created_at.desc"),
+        sbGetLight<QuestionRow[]>(
+          `questions?select=${QUESTION_COLS}&order=created_at.desc`,
+          "questions?select=*&order=created_at.desc"),
         sbGet<Array<{ question_id: number }>>("answers?select=question_id"),
-        sbGet<StoryRow[]>(`stories?select=*&created_at=gte.${encodeURIComponent(new Date(Date.now() - STORY_TTL_MS).toISOString())}&order=created_at.asc&limit=60`),
+        sbGetLight<StoryRow[]>(
+          `stories?select=${STORY_COLS}&created_at=gte.${encodeURIComponent(new Date(Date.now() - STORY_TTL_MS).toISOString())}&order=created_at.asc&limit=60`,
+          `stories?select=*&created_at=gte.${encodeURIComponent(new Date(Date.now() - STORY_TTL_MS).toISOString())}&order=created_at.asc&limit=60`),
         sbGet<LikeRow[]>("post_likes?select=post_id,user_id"),
         sbGet<Array<{ question_id: number; user_id: string | null }>>("question_votes?select=question_id,user_id"),
+        sbGet<Array<{ story_id: number; user_id: string | null }>>(
+          "story_likes?select=story_id,user_id",
+        ).catch(() => [] as Array<{ story_id: number; user_id: string | null }>),
+        fetchSettings(),
       ]);
     const personal = loadPersonal();
-    // Story likes live in story_likes (update-2026-12-25.sql). Until Dalim
-    // runs that SQL the table is missing — fall back to no likes
-    // instead of breaking the home feed.
-    let storyLikeRows: Array<{ story_id: number; user_id: string | null }> = [];
-    try {
-      storyLikeRows = await sbGet<Array<{ story_id: number; user_id: string | null }>>(
-        "story_likes?select=story_id,user_id",
-      );
-    } catch { storyLikeRows = []; }
     const myStoryLikes = uid
       ? storyLikeRows.filter((l) => l.user_id === uid).map((l) => l.story_id) : [];
     const myLikes = uid ? likeRows.filter((l) => l.user_id === uid).map((l) => l.post_id) : [];
@@ -1098,10 +1127,22 @@ const supabaseApi = {
       me: (auth.profile
         ? members.find((m) => m.id === auth.profile!.id) ?? null
         : null) as AuthProfile | null,
-      ...(await fetchSettings().then((st) => ({
-        announcement: st.announcement, maintenance: st.maintenance,
-      }))),
+      announcement: settings.announcement,
+      maintenance: settings.maintenance,
     };
+  },
+
+  // Cover photos are fetched only when a profile opens, not with the
+  // whole member list on every home load.
+  async getMemberCover(args: { username: string }) {
+    try {
+      const rows = await sbGet<Array<{ cover_url: string | null }>>(
+        `members?username=eq.${encodeURIComponent(args.username)}&select=cover_url&limit=1`,
+      );
+      return { coverUrl: rows[0]?.cover_url ?? null };
+    } catch {
+      return { coverUrl: null };
+    }
   },
 
   async getPost(args: { id: number }) {
@@ -1109,8 +1150,8 @@ const supabaseApi = {
     const uid = auth.user?.id ?? null;
     const [postRows, commentRows, memberRows, likeRows] = await Promise.all([
       sbGet<PostRow[]>(`posts?id=eq.${args.id}&select=*&limit=1`),
-      sbGet<CommentRow[]>(`comments?post_id=eq.${args.id}&select=*&order=created_at.asc`),
-      sbGet<MemberRow[]>("members?select=*"),
+      sbGet<CommentRow[]>(`comments?post_id=eq.${args.id}&select=id,post_id,user_id,author_name,body,created_at&order=created_at.asc`),
+      sbGetLight<MemberRow[]>(`members?select=${MEMBER_COLS}`, "members?select=*"),
       sbGet<LikeRow[]>(`post_likes?post_id=eq.${args.id}&select=post_id,user_id`),
     ]);
     const row = postRows[0];

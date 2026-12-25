@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap');
+/* Hind Siliguri font is loaded from index.html (parallel, preconnected). */
 @import "tailwindcss";
 
 @theme {
