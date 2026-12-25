@@ -20,6 +20,13 @@ import {
 // Admin panel code loads only when an admin actually opens /admin.
 const AdminView = lazy(() => import("./AdminView"));
 
+// Google login is not enabled in Supabase yet (Authentication → Providers →
+// Google needs a Google Cloud OAuth client first — see README). While this
+// is false, the Google button shows a "coming soon" message instead of
+// sending visitors to Supabase's "provider is not enabled" error page.
+// Once the provider is enabled in Supabase, flip this to true.
+const GOOGLE_LOGIN_ENABLED = false;
+
 
 type View =
   | { kind: "home" }
@@ -1013,6 +1020,7 @@ function AuthView({ flash, invalidate, onDone, onProfile }: {
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
+  const [googleSoon, setGoogleSoon] = useState(false);
 
   if (demoMode) {
     return (
@@ -1118,7 +1126,7 @@ function AuthView({ flash, invalidate, onDone, onProfile }: {
           <div className="flex rounded-full bg-[var(--surface2)] p-1" role="group" aria-label="লগইন নাকি সাইনআপ">
             {([["login", "লগইন"], ["signup", "নতুন অ্যাকাউন্ট"]] as const).map(([v, label]) => (
               <button key={v} type="button" aria-pressed={tab === v}
-                onClick={() => { setTab(v); setError(""); setInfo(""); }}
+                onClick={() => { setTab(v); setError(""); setInfo(""); setGoogleSoon(false); }}
                 className={`flex-1 rounded-full py-2 font-bold transition ${tab === v ? "bg-violet-700 text-white shadow" : "text-[var(--dim)]"}`}>
                 {label}
               </button>
@@ -1172,15 +1180,30 @@ function AuthView({ flash, invalidate, onDone, onProfile }: {
             <span className="h-px flex-1 bg-[var(--border)]" /> অথবা <span className="h-px flex-1 bg-[var(--border)]" />
           </div>
           <button type="button" disabled={busy}
-            onClick={() => { setError(""); void signInWithGoogle().catch((err: unknown) =>
-              setError(err instanceof Error ? err.message : "Google লগইন চালু করা যায়নি — README দেখুন")); }}
+            onClick={() => {
+              setError("");
+              if (!GOOGLE_LOGIN_ENABLED) {
+                setGoogleSoon(true);
+                flash("Google লগইন শীঘ্রই আসছে!");
+                return;
+              }
+              void signInWithGoogle().catch((err: unknown) =>
+                setError(err instanceof Error ? err.message : "Google লগইন চালু করা যায়নি — আবার চেষ্টা করুন"));
+            }}
             className="flex w-full items-center justify-center gap-2.5 rounded-full border border-[var(--border)] bg-[var(--surface)] py-3 font-bold transition active:scale-[.98] disabled:opacity-60">
             <span aria-hidden className="flex h-6 w-6 items-center justify-center rounded-full bg-white font-extrabold text-[#4285f4] ring-1 ring-[var(--border)]">G</span>
             Google দিয়ে লগইন করুন
+            {!GOOGLE_LOGIN_ENABLED && (
+              <span className="rounded-full bg-violet-600/10 px-2 py-0.5 text-xs font-bold text-violet-600">
+                শীঘ্রই আসছে
+              </span>
+            )}
           </button>
-          <p className="mt-3 text-center text-xs text-[var(--dim)]">
-            Google লগইন কাজ না করলে সাইটের মালিককে Supabase-এ Google চালু করতে হবে (README-তে ধাপ আছে)।
-          </p>
+          {googleSoon && !GOOGLE_LOGIN_ENABLED && (
+            <p role="status" className="mt-3 rounded-2xl bg-violet-600/10 px-4 py-2.5 text-center font-medium text-violet-700">
+              Google লগইন শীঘ্রই আসছে! আপাতত ইমেইল দিয়ে লগইন করুন।
+            </p>
+          )}
         </div>
       </section>
     </main>
