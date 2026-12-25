@@ -231,3 +231,48 @@ input:focus, textarea:focus, select:focus { border-color: #7c3aed !important; bo
 
 .pt-safe{padding-top:env(safe-area-inset-top)}
 .pb-safe{padding-bottom:env(safe-area-inset-bottom)}
+
+/* ---- Stories: Facebook-style row, viewer, smooth scrolling ---- */
+.story-row {
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.story-row::-webkit-scrollbar { display: none; }
+.story-card {
+  scroll-snap-align: start;
+  transition: transform .18s ease, box-shadow .18s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+@media (hover: hover) {
+  .story-card:hover { transform: translateY(-3px); }
+  .story-card:hover .story-card-img { transform: scale(1.06); }
+}
+.story-card:active { transform: scale(.96); }
+.story-card-img { transition: transform .45s cubic-bezier(.22,1,.36,1); }
+
+@keyframes storyInRight { from { opacity: .35; transform: translateX(46px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes storyInLeft { from { opacity: .35; transform: translateX(-46px) scale(.985); } to { opacity: 1; transform: none; } }
+.story-in-right { animation: storyInRight .32s cubic-bezier(.22,1,.36,1) both; }
+.story-in-left { animation: storyInLeft .32s cubic-bezier(.22,1,.36,1) both; }
+@keyframes storyZoomSlow { from { transform: scale(1.02); } to { transform: scale(1.1); } }
+.story-zoom { animation: storyZoomSlow 5.2s ease-out both; }
+@keyframes heartBurst { 0% { transform: scale(.4); opacity: 0; } 35% { transform: scale(1.35); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+.heart-burst { animation: heartBurst .38s cubic-bezier(.22,1,.36,1) both; }
+
+/* ---- Scroll reveal: sections/cards fade up one after another ---- */
+.reveal {
+  opacity: 0;
+  transform: translateY(22px);
+  transition: opacity .6s ease, transform .6s cubic-bezier(.22,1,.36,1);
+  transition-delay: var(--reveal-delay, 0ms);
+  will-change: opacity, transform;
+}
+.reveal.reveal-in { opacity: 1; transform: none; will-change: auto; }
+
+@media (prefers-reduced-motion: reduce) {
+  .story-card, .story-card-img { transition: none; }
+  .story-in-right, .story-in-left, .story-zoom, .heart-burst { animation: none; }
+  .reveal { opacity: 1; transform: none; transition: none; }
+}

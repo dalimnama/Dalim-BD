@@ -58,6 +58,7 @@ type Answer = {
 type Story = {
   id: number; memberId: number; userId?: string | null; text: string;
   gradient: string; imageUrl: string | null; createdAt: string;
+  baseLikes?: number;
 };
 type Notification = { id: number; kind: string; title: string; body: string; postId: number | null; isRead: boolean; createdAt: string };
 
@@ -66,7 +67,7 @@ type Db = {
   questions: Question[]; answers: Answer[]; stories: Story[];
   notifications: Notification[];
   likedPosts: number[]; savedPosts: number[]; votedQuestions: number[];
-  likedComments: number[]; following: string[]; nextId: number;
+  likedComments: number[]; likedStories?: number[]; following: string[]; nextId: number;
   myMemberId: number | null;
   settings?: SiteSettings;
 };
@@ -373,6 +374,7 @@ function load(): Db {
       if (cache.myMemberId === undefined) cache.myMemberId = 1; // older demo data
       cache.posts.forEach((p) => { if (!p.status) p.status = "approved"; });
       if (!cache.settings) cache.settings = { announcement: "", maintenance: false };
+      if (!cache.likedStories) cache.likedStories = [];
       return cache;
     }
   } catch { /* fall through to seed */ }
@@ -416,6 +418,22 @@ function postOut(db: Db, p: Post) {
   };
 }
 type PostOut = ReturnType<typeof postOut>;
+// Stories live for 24 hours on the home feed (Facebook-style); the
+// admin panel still lists every story ever posted.
+const STORY_TTL_MS = 24 * 3600 * 1000;
+const storyFresh = (createdAt: string) =>
+  Date.now() - new Date(createdAt).getTime() < STORY_TTL_MS;
+function storyOut(db: Db, s: Story, byId: Map<number, ReturnType<typeof memberOut>>) {
+  const liked = (db.likedStories ?? []).includes(s.id);
+  return {
+    id: s.id, text: s.text, gradient: s.gradient, imageUrl: s.imageUrl,
+    createdAt: s.createdAt,
+    likes: (s.baseLikes ?? 0) + (liked ? 1 : 0),
+    liked,
+    isMine: db.myMemberId !== null && s.memberId === db.myMemberId,
+    author: byId.get(s.memberId) ?? memberOut(db, me(db)),
+  };
+}
 export type AdminData = {
   counts: {
     members: number; postsApproved: number; postsPending: number;
@@ -485,13 +503,10 @@ const localApi = {
           author: byId.get(q.memberId) ?? memberOut(db, me(db)),
         })),
       stories: [...db.stories]
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 12)
-        .map((s) => ({
-          id: s.id, text: s.text, gradient: s.gradient, imageUrl: s.imageUrl,
-          createdAt: s.createdAt,
-          author: byId.get(s.memberId) ?? memberOut(db, me(db)),
-        })),
+        .filter((s) => storyFresh(s.createdAt))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .slice(-60)
+        .map((s) => storyOut(db, s, byId)),
       categories: CATEGORIES.map((name) => ({
         name, count: db.posts.filter((p) => p.category === name && (p.status ?? "approved") === "approved").length,
       })),
@@ -610,10 +625,27 @@ const localApi = {
     db.stories.unshift({
       id, memberId: me(db).id, userId: "demo", text: args.text ?? "",
       gradient: args.gradient ?? "violet",
-      imageUrl: imageUrl(args.image), createdAt: nowIso(),
+      imageUrl: imageUrl(args.image), createdAt: nowIso(), baseLikes: 0,
     });
     save();
     return { id };
+  },
+  async toggleStoryLike(args: { storyId: number }) {
+    const db = load();
+    if (!db.likedStories) db.likedStories = [];
+    const liked = toggle(db.likedStories, args.storyId);
+    save();
+    return { liked };
+  },
+  async deleteStory(args: { id: number }) {
+    const db = load();
+    const story = db.stories.find((st) => st.id === args.id);
+    if (!story || story.memberId !== me(db).id) {
+      throw new Error("শুধু নিজের স্টোরি ডিলিট করা যাবে");
+    }
+    db.stories = db.stories.filter((st) => st.id !== args.id);
+    save();
+    return { ok: true };
   },
   async updateProfile(args: { name: string; bio: string; username?: string }) {
     const db = load();
@@ -954,11 +986,22 @@ const supabaseApi = {
         sbGet<Array<{ post_id: number }>>("comments?select=post_id"),
         sbGet<QuestionRow[]>("questions?select=*&order=created_at.desc"),
         sbGet<Array<{ question_id: number }>>("answers?select=question_id"),
-        sbGet<StoryRow[]>("stories?select=*&order=created_at.desc&limit=12"),
+        sbGet<StoryRow[]>(`stories?select=*&created_at=gte.${encodeURIComponent(new Date(Date.now() - STORY_TTL_MS).toISOString())}&order=created_at.asc&limit=60`),
         sbGet<LikeRow[]>("post_likes?select=post_id,user_id"),
         sbGet<Array<{ question_id: number; user_id: string | null }>>("question_votes?select=question_id,user_id"),
       ]);
     const personal = loadPersonal();
+    // Story likes live in story_likes (story-upgrade.sql). Until Dalim
+    // runs that SQL the table is missing — fall back to no likes
+    // instead of breaking the home feed.
+    let storyLikeRows: Array<{ story_id: number; user_id: string | null }> = [];
+    try {
+      storyLikeRows = await sbGet<Array<{ story_id: number; user_id: string | null }>>(
+        "story_likes?select=story_id,user_id",
+      );
+    } catch { storyLikeRows = []; }
+    const myStoryLikes = uid
+      ? storyLikeRows.filter((l) => l.user_id === uid).map((l) => l.story_id) : [];
     const myLikes = uid ? likeRows.filter((l) => l.user_id === uid).map((l) => l.post_id) : [];
     const myVotes = uid ? voteRows.filter((v) => v.user_id === uid).map((v) => v.question_id) : [];
     // Assemble the same Db shape the local mode uses, so postOut/memberOut
@@ -986,14 +1029,19 @@ const supabaseApi = {
       answers: answerRows.map((a, i) => ({
         id: i + 1, questionId: a.question_id, authorName: "", body: "", createdAt: "",
       })),
-      stories: storyRows.map((r) => ({
-        id: r.id, memberId: r.member_id, userId: r.user_id ?? null,
-        text: r.text, gradient: r.gradient,
-        imageUrl: r.image_url, createdAt: r.created_at,
-      })),
+      stories: storyRows.map((r) => {
+        const total = storyLikeRows.filter((l) => l.story_id === r.id).length;
+        const mine = myStoryLikes.includes(r.id) ? 1 : 0;
+        return {
+          id: r.id, memberId: r.member_id, userId: r.user_id ?? null,
+          text: r.text, gradient: r.gradient,
+          imageUrl: r.image_url, createdAt: r.created_at,
+          baseLikes: total - mine,
+        };
+      }),
       notifications: personal.notifications,
       likedPosts: myLikes, savedPosts: personal.savedPosts,
-      votedQuestions: myVotes, likedComments: [],
+      votedQuestions: myVotes, likedComments: [], likedStories: myStoryLikes,
       following: personal.following, nextId: 0,
       myMemberId: auth.profile?.id ?? null,
     };
@@ -1026,11 +1074,7 @@ const supabaseApi = {
         createdAt: q.createdAt,
         author: byId.get(q.memberId) ?? memberOut(db, me(db)),
       })),
-      stories: db.stories.map((s) => ({
-        id: s.id, text: s.text, gradient: s.gradient, imageUrl: s.imageUrl,
-        createdAt: s.createdAt,
-        author: byId.get(s.memberId) ?? memberOut(db, me(db)),
-      })),
+      stories: db.stories.map((s) => storyOut(db, s, byId)),
       categories: CATEGORIES.map((name) => ({
         name, count: posts.filter((p) => p.category === name).length,
       })),
@@ -1186,6 +1230,25 @@ const supabaseApi = {
       gradient: args.gradient ?? "violet", image_url: imageUrl(args.image),
     });
     return { id: row.id };
+  },
+  async toggleStoryLike(args: { storyId: number }) {
+    try {
+      return { liked: await toggleUserRow("story_likes", "story_id", args.storyId) };
+    } catch (e) {
+      if (e instanceof Error && /story_likes|404|PGRST205|42P01/.test(e.message)) {
+        throw new Error("স্টোরিতে লাইক চালু করতে Supabase-এ story-upgrade.sql ফাইলটা একবার রান করুন");
+      }
+      throw e;
+    }
+  },
+  async deleteStory(args: { id: number }) {
+    const author = await requireProfile();
+    const rows = await sb<unknown[]>(
+      `stories?id=eq.${args.id}&user_id=eq.${author.userId}`,
+      { method: "DELETE", headers: { Prefer: "return=representation" } },
+    );
+    if (!rows[0]) throw new Error("শুধু নিজের স্টোরি ডিলিট করা যাবে");
+    return { ok: true };
   },
 
   async updateProfile(args: { name: string; bio: string; username?: string }) {

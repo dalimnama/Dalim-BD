@@ -95,14 +95,6 @@ const CATEGORY_IMAGES: Record<string, string> = {
   "Windows PC": catWindows as string,
 };
 const catImage = (category: string) => CATEGORY_IMAGES[category] ?? (catAi as string);
-const STORY_IMAGES: Record<string, string> = {
-  violet: catAi as string, blue: catAndroid as string, pink: catFacebook as string,
-  teal: catProgramming as string, orange: catInternet as string, green: catEarning as string,
-  red: catYoutube as string, indigo: catRom as string, cyan: catTools as string,
-  amber: catBlogger as string, purple: catApps as string, slate: catCommunity as string,
-  rose: catLifestyle as string, sky: catWindows as string,
-};
-const storyImage = (story: Story) => story.imageUrl ?? STORY_IMAGES[story.gradient] ?? (catAi as string);
 
 type PickedImage = { dataBase64: string; mimeType: "image/jpeg"; previewUrl: string };
 
@@ -156,7 +148,7 @@ function Logo({ onDark = false }: { onDark?: boolean }) {
   );
 }
 
-function Avatar({ member, size = 28 }: { member: Member; size?: number }) {
+function Avatar({ member, size = 28 }: { member: { name: string; color: string }; size?: number }) {
   return (
     <span aria-hidden className="inline-flex shrink-0 items-center justify-center rounded-full font-bold text-white"
       style={{ width: size, height: size, background: member.color, fontSize: size * 0.45 }}>
@@ -183,6 +175,300 @@ function Thumb({ post, tall = false }: { post: Post; tall?: boolean }) {
   );
 }
 
+/* ---------------- Stories (Facebook-style) ---------------- */
+const SEEN_STORIES_KEY = "dalimbd-seen-stories";
+function loadSeenStories(): Set<number> {
+  try {
+    const raw = localStorage.getItem(SEEN_STORIES_KEY);
+    return new Set(raw ? (JSON.parse(raw) as number[]) : []);
+  } catch { return new Set(); }
+}
+function markStorySeen(id: number) {
+  try {
+    const seen = loadSeenStories();
+    seen.add(id);
+    localStorage.setItem(SEEN_STORIES_KEY, JSON.stringify([...seen].slice(-300)));
+  } catch { /* storage blocked */ }
+}
+type StoryGroup = {
+  author: Story["author"]; stories: Story[]; unseen: boolean; latest: string;
+};
+// Group stories per member (oldest→newest inside a group, like Facebook).
+// Order: own group first, then unseen, then seen — newest first in each.
+function groupStories(stories: Story[], seen: Set<number>): StoryGroup[] {
+  const map = new Map<number, StoryGroup>();
+  for (const st of stories) {
+    const g = map.get(st.author.id);
+    if (g) { g.stories.push(st); g.latest = st.createdAt; }
+    else map.set(st.author.id, { author: st.author, stories: [st], unseen: false, latest: st.createdAt });
+  }
+  const groups = [...map.values()];
+  groups.forEach((g) => { g.unseen = g.stories.some((st) => !seen.has(st.id)); });
+  return groups.sort((a, b) =>
+    Number(b.author.isMe) - Number(a.author.isMe)
+    || Number(b.unseen) - Number(a.unseen)
+    || b.latest.localeCompare(a.latest));
+}
+
+/* Fade-up reveal as sections/cards scroll into view, one after another.
+   Lightweight IntersectionObserver; reduced-motion shows content at once. */
+function Reveal({ children, delay = 0, className = "" }: {
+  children: ReactNode; delay?: number; className?: string;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      || !("IntersectionObserver" in window)) { setShown(true); return; }
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { setShown(true); io.disconnect(); }
+    }, { threshold: 0.08, rootMargin: "0px 0px -6% 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return (
+    <div ref={ref} className={`reveal ${shown ? "reveal-in" : ""} ${className}`}
+      style={{ ["--reveal-delay" as string]: `${delay}ms` }}>
+      {children}
+    </div>
+  );
+}
+
+const STORY_DURATION = 5000;
+function StoryViewer({ groups, startAuthorId, onClose, flash, invalidate }: {
+  groups: StoryGroup[]; startAuthorId: number;
+  onClose: () => void; flash: (m: string) => void; invalidate: () => void;
+}) {
+  const { requireAuth } = useAuth();
+  const [gIdx, setGIdx] = useState(() =>
+    Math.max(0, groups.findIndex((g) => g.author.id === startAuthorId)));
+  const [sIdx, setSIdx] = useState(0);
+  const [progress, setProgress] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [dir, setDir] = useState<1 | -1>(1);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [likeState, setLikeState] = useState<Record<number, { liked: boolean; likes: number }>>({});
+  const holdTimer = useRef<number | null>(null);
+  const heldRef = useRef(false);
+  const touchX = useRef<number | null>(null);
+
+  const group = groups[gIdx];
+  const story = group?.stories[Math.min(sIdx, group.stories.length - 1)];
+
+  const goNext = () => {
+    if (!group) return;
+    setDir(1); setConfirmDelete(false);
+    if (sIdx < group.stories.length - 1) setSIdx(sIdx + 1);
+    else if (gIdx < groups.length - 1) { setGIdx(gIdx + 1); setSIdx(0); }
+    else onClose();
+  };
+  const goPrev = () => {
+    setDir(-1); setConfirmDelete(false);
+    if (sIdx > 0) setSIdx(sIdx - 1);
+    else if (gIdx > 0) { setGIdx(gIdx - 1); setSIdx(groups[gIdx - 1]!.stories.length - 1); }
+    else setProgress(0);
+  };
+
+  // Mark seen + restart the timer whenever the visible story changes.
+  useEffect(() => {
+    if (story) markStorySeen(story.id);
+    setProgress(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [story?.id]);
+
+  useEffect(() => {
+    if (!story || paused || confirmDelete) return;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = now - last;
+      last = now;
+      setProgress((pr) => {
+        const next = pr + dt / STORY_DURATION;
+        if (next >= 1) { window.setTimeout(goNext, 0); return 1; }
+        return next;
+      });
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [story?.id, paused, confirmDelete, gIdx, sIdx]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowRight") goNext();
+      if (e.key === "ArrowLeft") goPrev();
+    };
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gIdx, sIdx, groups]);
+
+  const like = useMutation({
+    mutationFn: (id: number) => api.toggleStoryLike({ storyId: id }),
+    onSuccess: (r, id) => {
+      setLikeState((m) => {
+        const cur = m[id] ?? { liked: story?.liked ?? false, likes: story?.likes ?? 0 };
+        return { ...m, [id]: { liked: r.liked, likes: Math.max(0, cur.likes + (r.liked ? 1 : -1)) } };
+      });
+      invalidate();
+    },
+    onError: (e) => flash(e instanceof Error ? e.message : "লাইক করা যায়নি"),
+  });
+  const del = useMutation({
+    mutationFn: (id: number) => api.deleteStory({ id }),
+    onSuccess: () => { flash("স্টোরি ডিলিট হয়েছে"); invalidate(); onClose(); },
+    onError: (e) => flash(e instanceof Error ? e.message : "ডিলিট করা যায়নি"),
+  });
+
+  if (!group || !story) return null;
+  const likeInfo = likeState[story.id] ?? { liked: story.liked, likes: story.likes };
+  const isTextStory = !story.imageUrl;
+
+  const pressStart = () => {
+    heldRef.current = false;
+    holdTimer.current = window.setTimeout(() => { heldRef.current = true; setPaused(true); }, 220);
+  };
+  const pressEnd = () => {
+    if (holdTimer.current) window.clearTimeout(holdTimer.current);
+    if (heldRef.current) setPaused(false);
+  };
+
+  return (
+    <div role="dialog" aria-modal="true" aria-label={`${group.author.name}-এর স্টোরি`}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/90 backdrop-blur-sm sm:p-4"
+      onClick={onClose}>
+      <div key={story.id}
+        className={`relative h-full w-full overflow-hidden bg-black text-white shadow-2xl sm:aspect-[9/16] sm:h-auto sm:max-h-[92vh] sm:max-w-[420px] sm:rounded-[28px] ${dir === 1 ? "story-in-right" : "story-in-left"}`}
+        style={isTextStory ? { background: grad(story.gradient) } : undefined}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={pressStart} onPointerUp={pressEnd} onPointerLeave={pressEnd}
+        onTouchStart={(e) => { touchX.current = e.touches[0]?.clientX ?? null; }}
+        onTouchEnd={(e) => {
+          const x = e.changedTouches[0]?.clientX;
+          if (touchX.current !== null && x !== undefined) {
+            const dx = x - touchX.current;
+            if (dx < -48) goNext();
+            else if (dx > 48) goPrev();
+          }
+          touchX.current = null;
+        }}>
+        {!isTextStory && (
+          <img src={story.imageUrl!} alt={`${group.author.name}-এর স্টোরির ছবি`}
+            className="story-zoom absolute inset-0 h-full w-full object-cover" draggable={false} />
+        )}
+        <span aria-hidden className="absolute inset-0"
+          style={{ background: "linear-gradient(180deg,rgba(0,0,0,.55) 0%,rgba(0,0,0,0) 26%,rgba(0,0,0,0) 58%,rgba(0,0,0,.72) 100%)" }} />
+
+        {/* Progress bars — one per story of this member */}
+        <div className="absolute inset-x-3 top-3 z-20 flex gap-1.5 pt-safe">
+          {group.stories.map((st, i) => (
+            <span key={st.id} className="h-[3px] flex-1 overflow-hidden rounded-full bg-white/35">
+              <span className="block h-full rounded-full bg-white"
+                style={{ width: `${i < sIdx ? 100 : i === sIdx ? Math.min(100, progress * 100) : 0}%` }} />
+            </span>
+          ))}
+        </div>
+
+        {/* Author header */}
+        <div className="absolute inset-x-0 top-0 z-20 flex items-center gap-2.5 px-4 pb-2 pt-8">
+          <span className="rounded-full p-[2.5px]" style={{ background: "linear-gradient(135deg,#7c3aed,#2563eb)" }}>
+            <span className="block rounded-full border-2 border-black/40">
+              <Avatar member={group.author} size={38} />
+            </span>
+          </span>
+          <div className="min-w-0">
+            <p className="truncate font-bold leading-tight drop-shadow">
+              {group.author.name}{story.isMine ? " (আপনি)" : ""}
+            </p>
+            <p className="text-xs text-white/85">{timeAgo(story.createdAt)}</p>
+          </div>
+          {paused && <span className="ml-1 rounded-full bg-black/45 px-2.5 py-1 text-xs font-semibold">বিরতি</span>}
+          <button type="button" aria-label="স্টোরি বন্ধ করুন" onClick={onClose}
+            className="ml-auto flex h-10 w-10 items-center justify-center rounded-full bg-black/35 backdrop-blur transition hover:bg-black/55 active:scale-95">
+            <X size={20} aria-hidden />
+          </button>
+        </div>
+
+        {/* Tap zones: left = previous, right = next */}
+        <button type="button" aria-label="আগের স্টোরি"
+          className="absolute inset-y-0 left-0 z-10 w-[30%] cursor-default"
+          onClick={() => { if (!heldRef.current) goPrev(); }} />
+        <button type="button" aria-label="পরের স্টোরি"
+          className="absolute inset-y-0 right-0 z-10 w-[30%] cursor-default"
+          onClick={() => { if (!heldRef.current) goNext(); }} />
+        {gIdx > 0 && (
+          <span aria-hidden className="absolute left-2 top-1/2 z-10 hidden -translate-y-1/2 rounded-full bg-black/30 p-1.5 sm:block">
+            <ChevronLeft size={18} />
+          </span>
+        )}
+        {gIdx < groups.length - 1 && (
+          <span aria-hidden className="absolute right-2 top-1/2 z-10 hidden -translate-y-1/2 rounded-full bg-black/30 p-1.5 sm:block">
+            <ChevronRight size={18} />
+          </span>
+        )}
+
+        {/* Text / caption */}
+        {story.text && (
+          isTextStory ? (
+            <div className="absolute inset-0 z-[5] flex items-center justify-center px-8">
+              <p className="text-center text-[32px] font-bold leading-snug drop-shadow-lg">{story.text}</p>
+            </div>
+          ) : (
+            <p className="absolute inset-x-5 bottom-24 z-[5] text-center text-xl font-bold leading-snug drop-shadow-lg">
+              {story.text}
+            </p>
+          )
+        )}
+
+        {/* Bottom actions */}
+        <div className="absolute inset-x-0 bottom-0 z-20 flex items-center gap-2 px-4 pb-5 pb-safe">
+          {confirmDelete ? (
+            <>
+              <p className="flex-1 text-sm font-semibold">স্টোরিটা ডিলিট করবেন?</p>
+              <button type="button" onClick={() => setConfirmDelete(false)}
+                className="rounded-full bg-white/20 px-4 py-2 text-sm font-bold backdrop-blur active:scale-95">না</button>
+              <button type="button" disabled={del.isPending} onClick={() => del.mutate(story.id)}
+                className="rounded-full bg-rose-600 px-4 py-2 text-sm font-bold active:scale-95">
+                {del.isPending ? "মুছছে…" : "হ্যাঁ, ডিলিট"}
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" aria-label={likeInfo.liked ? "লাইক সরান" : "স্টোরিতে লাইক দিন"}
+                aria-pressed={likeInfo.liked}
+                onClick={() => { if (requireAuth()) like.mutate(story.id); }}
+                className="flex items-center gap-1.5 rounded-full bg-black/35 py-2 pl-3 pr-4 font-bold backdrop-blur transition active:scale-95">
+                <Heart size={20} aria-hidden fill={likeInfo.liked ? "#f43f5e" : "none"}
+                  className={`${likeInfo.liked ? "heart-burst text-rose-500" : "text-white"}`} />
+                {bn(likeInfo.likes)}
+              </button>
+              <span className="text-xs font-medium text-white/75">
+                {bn(sIdx + 1)} / {bn(group.stories.length)}
+              </span>
+              {story.isMine && (
+                <button type="button" aria-label="নিজের স্টোরি ডিলিট করুন"
+                  onClick={() => setConfirmDelete(true)}
+                  className="ml-auto flex items-center gap-1.5 rounded-full bg-black/35 px-3.5 py-2 text-sm font-bold backdrop-blur transition hover:bg-rose-600/80 active:scale-95">
+                  <Trash2 size={16} aria-hidden /> ডিলিট
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const queryClient = useQueryClient();
   const [view, setView] = useState<View>(() =>
@@ -192,7 +478,8 @@ export function App() {
   const [search, setSearch] = useState("");
   const [openMenu, setOpenMenu] = useState<"cat" | "profile" | "mobile" | null>(null);
   const [category, setCategory] = useState<string | null>(null);
-  const [story, setStory] = useState<Story | null>(null);
+  const [storyViewer, setStoryViewer] = useState<{ groups: StoryGroup[]; authorId: number } | null>(null);
+  const [seenTick, setSeenTick] = useState(0);
   const [notice, setNotice] = useState("");
   const [auth, setAuth] = useState<AuthState>({
     mode: demoMode ? "demo" : "supabase", loading: !demoMode, user: null, profile: null,
@@ -619,7 +906,10 @@ export function App() {
         <HomeView data={data} posts={filteredPosts} category={category} search={search} onSearch={setSearch}
           onCategory={goCategory} onPost={openPost} onProfile={openProfile}
           onLike={guardedLike} onCommunity={() => setView({ kind: "community" })}
-          onStory={setStory} onCreate={goCreate}
+          onStory={(authorId) => setStoryViewer({
+            groups: groupStories(data.stories, loadSeenStories()), authorId,
+          })}
+          seenTick={seenTick} onCreate={goCreate}
           onVote={guardedVote} onSave={guardedSave} onMembers={() => setView({ kind: "members" })} flash={flash} invalidate={invalidate} />
       )}
       {data && !maintenanceBlock && view.kind === "post" && (
@@ -715,29 +1005,10 @@ export function App() {
       {data && !maintenanceBlock && view.kind === "notifications" && (
         <NotificationsView data={data} onPost={openPost} flash={flash} invalidate={invalidate} />
       )}
-      {story && (
-        <div role="dialog" aria-label={`${story.author.name}-এর স্টোরি`} className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={() => setStory(null)}>
-          <div className="relative aspect-[9/16] max-h-[85vh] w-full max-w-sm overflow-hidden rounded-3xl p-6 text-white" style={{ background: grad(story.gradient) }}
-            onClick={(e) => e.stopPropagation()}>
-            <img src={storyImage(story)} alt={`${story.author.name}-এর স্টোরির ছবি`}
-              className="absolute inset-0 h-full w-full object-cover" />
-            <span aria-hidden className="absolute inset-0" style={{ background: "linear-gradient(180deg,rgba(0,0,0,.45) 0%,rgba(0,0,0,0) 30%,rgba(0,0,0,0) 55%,rgba(0,0,0,.75) 100%)" }} />
-            <span aria-hidden className="absolute inset-x-5 top-3 h-1 rounded-full bg-white/40">
-              <span className="block h-full w-2/3 rounded-full bg-white" />
-            </span>
-            <div className="relative mt-3 flex items-center gap-2">
-              <Avatar member={story.author} size={36} />
-              <div>
-                <p className="font-bold leading-tight">{story.author.name}</p>
-                <p className="text-xs text-white/80">{timeAgo(story.createdAt)}</p>
-              </div>
-              <button type="button" aria-label="স্টোরি বন্ধ করুন" onClick={() => setStory(null)} className="ml-auto rounded-full bg-black/25 p-1.5"><X size={18} aria-hidden /></button>
-            </div>
-            {story.text && (
-              <p className="absolute inset-x-6 bottom-10 text-center text-3xl font-bold leading-snug drop-shadow">{story.text}</p>
-            )}
-          </div>
-        </div>
+      {storyViewer && (
+        <StoryViewer groups={storyViewer.groups} startAuthorId={storyViewer.authorId}
+          onClose={() => { setStoryViewer(null); setSeenTick((t) => t + 1); }}
+          flash={flash} invalidate={invalidate} />
       )}
 
       {view.kind !== "admin" && (
@@ -1047,7 +1318,7 @@ function PostCard({ post, onPost, onProfile, onLike, onSave, list = false }: {
   );
   if (list) {
     return (
-      <article className="lift card-shadow rise flex gap-3 overflow-hidden rounded-3xl bg-[var(--surface)] p-3 sm:gap-4 sm:p-4">
+      <article className="lift card-shadow flex h-full gap-3 overflow-hidden rounded-3xl bg-[var(--surface)] p-3 sm:gap-4 sm:p-4">
         <button type="button" aria-label={post.title} onClick={() => onPost(post.id)} className="relative w-28 shrink-0 overflow-hidden rounded-2xl sm:w-44">
           <img src={post.imageUrl ?? catImage(post.category)} alt={`${post.category} — ${post.thumbText}`}
             className="h-full min-h-[104px] w-full object-cover" loading="lazy" />
@@ -1064,7 +1335,7 @@ function PostCard({ post, onPost, onProfile, onLike, onSave, list = false }: {
     );
   }
   return (
-    <article className="lift card-shadow rise overflow-hidden rounded-3xl bg-[var(--surface)]">
+    <article className="lift card-shadow h-full overflow-hidden rounded-3xl bg-[var(--surface)]">
       <button type="button" aria-label={post.title} onClick={() => onPost(post.id)} className="block w-full text-left">
         <Thumb post={post} />
       </button>
@@ -1084,7 +1355,7 @@ function HomeView(props: {
   onSearch: (q: string) => void;
   onCategory: (c: string | null) => void; onPost: (id: number) => void;
   onProfile: (u: string) => void; onLike: (id: number) => void;
-  onCommunity: () => void; onStory: (s: Story) => void; onCreate: () => void;
+  onCommunity: () => void; onStory: (authorId: number) => void; seenTick: number; onCreate: () => void;
   onVote: (id: number) => void; onSave: (id: number) => void; onMembers: () => void;
   flash: (m: string) => void; invalidate: () => void;
 }) {
@@ -1095,6 +1366,14 @@ function HomeView(props: {
   const [storyPhoto, setStoryPhoto] = useState<PickedImage | null>(null);
   const [storyOpen, setStoryOpen] = useState(false);
   const [storyError, setStoryError] = useState("");
+  const [storyMode, setStoryMode] = useState<"photo" | "text">("photo");
+  const [storyGradient, setStoryGradient] = useState("violet");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const storyGroups = useMemo(
+    () => groupStories(data.stories, loadSeenStories()),
+    [data.stories, props.seenTick],
+  );
+  const myGroup = storyGroups.find((g) => g.author.isMe);
   const [searchFocus, setSearchFocus] = useState(false);
   const [sort, setSort] = useState<"new" | "liked" | "viewed" | "discussed">("new");
   const [layout, setLayout] = useState<"grid" | "list">("grid");
@@ -1149,10 +1428,11 @@ function HomeView(props: {
 
   const addStory = useMutation({
     mutationFn: () => api.addStory({
-      text: storyText.trim(), gradient: "violet",
-      ...(storyPhoto ? { image: { dataBase64: storyPhoto.dataBase64, mimeType: storyPhoto.mimeType } } : {}),
+      text: storyText.trim(), gradient: storyGradient,
+      ...(storyMode === "photo" && storyPhoto
+        ? { image: { dataBase64: storyPhoto.dataBase64, mimeType: storyPhoto.mimeType } } : {}),
     }),
-    onSuccess: () => { setStoryText(""); setStoryPhoto(null); setStoryOpen(false); props.flash("স্টোরি যোগ হয়েছে!"); props.invalidate(); },
+    onSuccess: () => { setStoryText(""); setStoryPhoto(null); setStoryOpen(false); props.flash("স্টোরি যোগ হয়েছে! ২৪ ঘণ্টা থাকবে"); props.invalidate(); },
     onError: () => props.flash("স্টোরি যোগ করা যায়নি"),
   });
 
@@ -1350,78 +1630,207 @@ function HomeView(props: {
       </section>
 
       <div className="mx-auto max-w-6xl px-4">
-        {/* Stories */}
+        {/* Stories — Facebook-style cards, one smooth-scrolling row */}
         <section aria-label="স্টোরি" className="mt-5">
-          <div className="grid grid-cols-4 gap-x-2 gap-y-3 sm:grid-cols-7">
-            <button type="button" aria-label="নিজের স্টোরি যোগ করুন" onClick={() => { if (requireAuth()) setStoryOpen((v) => !v); }} className="flex w-full min-w-0 flex-col items-center gap-1 text-xs font-medium">
-              <span className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-dashed border-violet-500 bg-[var(--surface)] text-violet-600"><Plus size={26} aria-hidden /></span>
-              আপনার স্টোরি
-            </button>
-            {data.stories.map((s) => (
-              <button key={s.id} type="button" aria-label={`${s.author.name}-এর স্টোরি দেখুন`} onClick={() => props.onStory(s)}
-                className="flex w-full min-w-0 flex-col items-center gap-1 text-xs font-medium">
-                <span className="relative block rounded-full p-[3px]" style={{ background: grad(s.gradient) }}>
-                  <img src={storyImage(s)} alt={`${s.author.name}-এর স্টোরির ছবি`}
-                    className="h-16 w-16 rounded-full border-2 border-[var(--bg)] object-cover" loading="lazy" />
-                  <span className="absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-[var(--bg)]">
-                    <Avatar member={s.author} size={22} />
-                  </span>
+          <div className="story-row -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 pt-1">
+            {/* Create card */}
+            <button type="button" aria-label="নিজের স্টোরি তৈরি করুন"
+              onClick={() => { if (requireAuth()) setStoryOpen((v) => !v); }}
+              className="story-card group relative h-[176px] w-[104px] shrink-0 overflow-hidden rounded-2xl bg-[var(--surface)] text-left shadow-md ring-1 ring-[var(--border)] sm:h-[196px] sm:w-[116px]">
+              <span className="absolute inset-x-0 top-0 flex h-[68%] items-center justify-center overflow-hidden"
+                style={{ background: data.me ? `linear-gradient(150deg, ${data.me.color}, #1d4ed8)` : "linear-gradient(150deg,#6d28d9,#1d4ed8)" }}>
+                {data.me && <Avatar member={data.me} size={56} />}
+                <span aria-hidden className="absolute inset-0 bg-gradient-to-t from-black/25 to-transparent" />
+              </span>
+              <span className="absolute inset-x-0 bottom-0 flex h-[38%] flex-col items-center justify-end pb-2.5">
+                <span className="absolute -top-4 flex h-9 w-9 items-center justify-center rounded-full bg-violet-700 text-white shadow-lg ring-4 ring-[var(--surface)] transition group-active:scale-90">
+                  <Plus size={20} aria-hidden strokeWidth={3} />
                 </span>
-                <span className="w-full truncate text-center">{s.author.name.split(" ")[0]}</span>
-              </button>
-            ))}
+                <span className="px-1 text-center text-[13px] font-bold leading-tight">স্টোরি তৈরি করুন</span>
+              </span>
+            </button>
+
+            {storyGroups.map((g) => {
+              const latest = g.stories[g.stories.length - 1]!;
+              return (
+                <button key={g.author.id} type="button"
+                  aria-label={`${g.author.name}-এর স্টোরি দেখুন${g.unseen ? " (নতুন)" : ""}`}
+                  onClick={() => props.onStory(g.author.id)}
+                  className="story-card relative h-[176px] w-[104px] shrink-0 overflow-hidden rounded-2xl text-left shadow-md ring-1 ring-black/5 sm:h-[196px] sm:w-[116px]"
+                  style={latest.imageUrl ? undefined : { background: grad(latest.gradient) }}>
+                  {latest.imageUrl ? (
+                    <img src={latest.imageUrl} alt={`${g.author.name}-এর স্টোরির ছবি`}
+                      className="story-card-img absolute inset-0 h-full w-full object-cover" loading="lazy" draggable={false} />
+                  ) : (
+                    <span className="absolute inset-0 flex items-center justify-center px-2.5 pb-8">
+                      <span className="line-clamp-4 text-center text-[15px] font-bold leading-snug text-white drop-shadow">
+                        {latest.text}
+                      </span>
+                    </span>
+                  )}
+                  <span aria-hidden className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-black/10" />
+                  <span className="absolute left-2 top-2 rounded-full p-[3px] shadow-md"
+                    style={{
+                      background: g.unseen
+                        ? "linear-gradient(135deg,#7c3aed,#2563eb 60%,#06b6d4)"
+                        : "rgba(148,163,184,.85)",
+                    }}>
+                    <span className="block rounded-full border-2 border-white">
+                      <Avatar member={g.author} size={34} />
+                    </span>
+                  </span>
+                  {g.stories.length > 1 && (
+                    <span className="absolute right-2 top-2 rounded-full bg-black/45 px-2 py-0.5 text-[11px] font-bold text-white backdrop-blur">
+                      {bn(g.stories.length)}টি
+                    </span>
+                  )}
+                  <span className="absolute inset-x-0 bottom-0 px-2.5 pb-2.5">
+                    <span className="block truncate text-[13px] font-bold leading-tight text-white drop-shadow">
+                      {g.author.isMe ? "আপনার স্টোরি" : g.author.name}
+                    </span>
+                    <span className="block text-[11px] font-medium text-white/85">
+                      {timeAgo(latest.createdAt)}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+            {storyGroups.length === 0 && (
+              <div className="flex h-[176px] flex-1 items-center justify-center rounded-2xl bg-[var(--surface)] px-6 text-center shadow-sm ring-1 ring-[var(--border)] sm:h-[196px]">
+                <p className="text-sm font-medium text-[var(--dim)]">
+                  এখনো কোনো স্টোরি নেই — প্রথম স্টোরিটা আপনিই দিন!
+                </p>
+              </div>
+            )}
           </div>
+          {myGroup && (
+            <p className="mt-1.5 text-xs font-medium text-[var(--dim)]">
+              আপনার {bn(myGroup.stories.length)}টি স্টোরি চলছে — ২৪ ঘণ্টা পর নিজে নিজে চলে যাবে
+            </p>
+          )}
+
           {storyOpen && (
-            <form className="mt-3 rounded-2xl bg-[var(--surface)] p-3 shadow-sm"
+            <form className="rise mt-3 rounded-3xl bg-[var(--surface)] p-4 shadow-md ring-1 ring-[var(--border)]"
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
-                if (!storyText.trim() && !storyPhoto) { setStoryError("স্টোরিতে লেখা বা ছবি দিন"); return; }
+                if (storyMode === "photo" && !storyPhoto) { setStoryError("আগে একটি ছবি বেছে নিন"); return; }
+                if (storyMode === "text" && !storyText.trim()) { setStoryError("স্টোরিতে কিছু লিখুন"); return; }
                 setStoryError(""); addStory.mutate();
               }}>
-              <div className="flex flex-wrap items-center gap-2">
-                {storyPhoto && (
-                  <span className="relative shrink-0">
-                    <img src={storyPhoto.previewUrl} alt="স্টোরির ছবির প্রিভিউ" className="h-16 w-12 rounded-xl object-cover" />
-                    <button type="button" aria-label="স্টোরির ছবি সরান" onClick={() => setStoryPhoto(null)}
-                      className="absolute -right-2 -top-2 rounded-full bg-slate-900 p-1 text-white"><X size={12} aria-hidden /></button>
-                  </span>
-                )}
-                <input aria-label="স্টোরির লেখা" value={storyText} onChange={(e) => setStoryText(e.target.value)}
-                  placeholder="আজ কী হচ্ছে? স্টোরিতে লিখুন…"
-                  className="min-w-[160px] flex-1 rounded-full border border-[var(--border)] bg-[var(--surface2)] px-4 py-2 outline-none" />
-                <label className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--surface2)] px-4 py-2.5 font-semibold">
-                  <ImagePlus size={18} aria-hidden /> ছবি যোগ করুন
-                  <input type="file" accept="image/*" aria-label="স্টোরির ছবি বেছে নিন" className="sr-only"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) pickImage(f).then(setStoryPhoto).catch(() => setStoryError("ছবি পড়া যায়নি"));
-                      e.target.value = "";
-                    }} />
-                </label>
-                <button type="submit" disabled={addStory.isPending} className="shrink-0 rounded-full bg-violet-700 px-5 py-2.5 font-semibold text-white">
-                  {addStory.isPending ? "যাচ্ছে…" : "স্টোরি দিন"}
-                </button>
+              <div className="flex flex-wrap items-start gap-4">
+                {/* Live preview, 9:16 like the viewer */}
+                <div className="relative aspect-[9/16] w-[132px] shrink-0 overflow-hidden rounded-2xl text-white shadow-lg sm:w-[150px]"
+                  style={storyMode === "text" || !storyPhoto ? { background: grad(storyGradient) } : undefined}>
+                  {storyMode === "photo" && storyPhoto && (
+                    <img src={storyPhoto.previewUrl} alt="স্টোরির প্রিভিউ" className="absolute inset-0 h-full w-full object-cover" />
+                  )}
+                  <span aria-hidden className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-black/25" />
+                  {data.me && (
+                    <span className="absolute left-2 top-2 flex items-center gap-1.5">
+                      <Avatar member={data.me} size={22} />
+                      <span className="text-[11px] font-bold drop-shadow">{data.me.name.split(" ")[0]}</span>
+                    </span>
+                  )}
+                  {storyText.trim() && (
+                    storyMode === "text" ? (
+                      <span className="absolute inset-0 flex items-center justify-center px-3">
+                        <span className="line-clamp-6 text-center text-lg font-bold leading-snug drop-shadow">{storyText.trim()}</span>
+                      </span>
+                    ) : (
+                      <span className="absolute inset-x-2 bottom-3 line-clamp-3 text-center text-sm font-bold leading-snug drop-shadow">
+                        {storyText.trim()}
+                      </span>
+                    )
+                  )}
+                  {storyMode === "photo" && !storyPhoto && (
+                    <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-3 text-center">
+                      <ImagePlus size={26} aria-hidden />
+                      <span className="text-xs font-semibold">ছবি বেছে নিলে এখানে প্রিভিউ দেখাবে</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="min-w-[220px] flex-1">
+                  <div className="flex rounded-full bg-[var(--surface2)] p-1" role="group" aria-label="স্টোরির ধরন">
+                    {([["photo", "ছবির স্টোরি"], ["text", "লেখার স্টোরি"]] as const).map(([mode, label]) => (
+                      <button key={mode} type="button" aria-pressed={storyMode === mode}
+                        onClick={() => { setStoryMode(mode); setStoryError(""); }}
+                        className={`flex-1 rounded-full py-2 text-sm font-bold transition active:scale-[.98] ${storyMode === mode ? "bg-violet-700 text-white shadow" : "text-[var(--dim)]"}`}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {storyMode === "photo" ? (
+                    <>
+                      <label className="mt-3 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-violet-300 bg-violet-50 px-4 py-3.5 font-bold text-violet-700 transition hover:bg-violet-100">
+                        <ImagePlus size={19} aria-hidden />
+                        {storyPhoto ? "অন্য ছবি বেছে নিন" : "ছবি বেছে নিন"}
+                        <input type="file" accept="image/*" aria-label="স্টোরির ছবি বেছে নিন" className="sr-only"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) pickImage(f).then(setStoryPhoto).catch(() => setStoryError("ছবি পড়া যায়নি"));
+                            e.target.value = "";
+                          }} />
+                      </label>
+                      <input aria-label="ছবির ক্যাপশন" value={storyText} maxLength={120}
+                        onChange={(e) => setStoryText(e.target.value)}
+                        placeholder="ক্যাপশন লিখুন (ইচ্ছে হলে)…"
+                        className="mt-3 w-full rounded-full border border-[var(--border)] bg-[var(--surface2)] px-4 py-2.5 outline-none" />
+                    </>
+                  ) : (
+                    <>
+                      <textarea aria-label="স্টোরির লেখা" value={storyText} maxLength={180} rows={3}
+                        onChange={(e) => setStoryText(e.target.value)}
+                        placeholder="আজ কী হচ্ছে? বড় করে লিখুন…"
+                        className="mt-3 w-full resize-none rounded-2xl border border-[var(--border)] bg-[var(--surface2)] px-4 py-3 outline-none" />
+                      <p className="mt-3 text-sm font-bold text-[var(--dim)]">পেছনের রঙ বেছে নিন</p>
+                      <div className="mt-1.5 flex flex-wrap gap-2">
+                        {["violet", "blue", "pink", "green", "orange", "indigo", "rose", "teal"].map((g) => (
+                          <button key={g} type="button" aria-label={`${g} রঙ`} aria-pressed={storyGradient === g}
+                            onClick={() => setStoryGradient(g)}
+                            className={`h-10 w-10 rounded-full shadow-md transition active:scale-90 ${storyGradient === g ? "ring-[3px] ring-violet-600 ring-offset-2 ring-offset-[var(--surface)]" : "ring-1 ring-black/10"}`}
+                            style={{ background: grad(g) }} />
+                        ))}
+                      </div>
+                    </>
+                  )}
+
+                  {storyError && <p role="alert" className="mt-2.5 font-medium text-rose-600">{storyError}</p>}
+                  <div className="mt-4 flex gap-2">
+                    <button type="submit" disabled={addStory.isPending}
+                      className="flex-1 rounded-full bg-gradient-to-r from-violet-700 to-blue-600 py-3 font-bold text-white shadow-lg shadow-violet-700/25 transition hover:brightness-110 active:scale-[.98] disabled:opacity-60">
+                      {addStory.isPending ? "প্রকাশ হচ্ছে…" : "স্টোরি প্রকাশ করুন"}
+                    </button>
+                    <button type="button" onClick={() => setStoryOpen(false)}
+                      className="rounded-full bg-[var(--surface2)] px-5 py-3 font-bold text-[var(--dim)] active:scale-[.98]">
+                      বাতিল
+                    </button>
+                  </div>
+                  <p className="mt-2 text-xs text-[var(--dim)]">স্টোরি ২৪ ঘণ্টা থাকবে, তারপর নিজে নিজে চলে যাবে।</p>
+                </div>
               </div>
-              {storyError && <p role="alert" className="mt-2 font-medium text-rose-600">{storyError}</p>}
             </form>
           )}
         </section>
 
         {/* Most liked */}
         {!props.category && !props.search && (
-          <section aria-label="সর্বাধিক পছন্দ" className="mt-8">
+          <Reveal><section aria-label="সর্বাধিক পছন্দ" className="mt-8">
             <h2 className="mb-4 flex items-center gap-2 text-2xl font-bold"><Heart className="text-rose-500" fill="currentColor" aria-hidden /> সর্বাধিক পছন্দ</h2>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {data.mostLiked.map((p) => (
-                <PostCard key={p.id} post={p} onPost={props.onPost} onProfile={props.onProfile} onLike={props.onLike} onSave={props.onSave} />
+              {data.mostLiked.map((p, i) => (
+                <Reveal key={p.id} delay={i * 90} className="h-full">
+                  <PostCard post={p} onPost={props.onPost} onProfile={props.onProfile} onLike={props.onLike} onSave={props.onSave} />
+                </Reveal>
               ))}
             </div>
-          </section>
+          </section></Reveal>
         )}
 
         {/* Recent discussion + join CTA */}
         {!props.category && !props.search && (
-          <section aria-label="সাম্প্রতিক আলোচনা" className="mt-10 grid gap-5 lg:grid-cols-[1fr_320px]">
+          <Reveal><section aria-label="সাম্প্রতিক আলোচনা" className="mt-10 grid gap-5 lg:grid-cols-[1fr_320px]">
             <div>
               <div className="mb-4 flex items-center justify-between">
                 <h2 className="flex items-center gap-2 text-2xl font-bold"><MessageCircle className="text-violet-600" aria-hidden /> সাম্প্রতিক আলোচনা</h2>
@@ -1453,7 +1862,7 @@ function HomeView(props: {
                   className="mt-3 w-full rounded-full bg-white/15 py-2 text-sm font-bold ring-1 ring-white/35">পুরো লিডারবোর্ড দেখুন</button>
               </div>
             </aside>
-          </section>
+          </section></Reveal>
         )}
 
         {/* Recent posts + sidebar */}
@@ -1503,9 +1912,11 @@ function HomeView(props: {
             ) : (
               <>
                 <div className={layout === "grid" ? "mt-5 grid gap-4 sm:grid-cols-2" : "mt-5 space-y-3"}>
-                  {sortedPosts.slice(0, visible).map((p) => (
-                    <PostCard key={p.id} post={p} list={layout === "list"} onPost={props.onPost}
-                      onProfile={props.onProfile} onLike={props.onLike} onSave={props.onSave} />
+                  {sortedPosts.slice(0, visible).map((p, i) => (
+                    <Reveal key={p.id} delay={(i % 6) * 70} className="h-full">
+                      <PostCard post={p} list={layout === "list"} onPost={props.onPost}
+                        onProfile={props.onProfile} onLike={props.onLike} onSave={props.onSave} />
+                    </Reveal>
                   ))}
                 </div>
                 {visible < sortedPosts.length && (
