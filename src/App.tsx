@@ -497,7 +497,10 @@ export function App() {
   }, []);
 
   useEffect(() => { localStorage.setItem("forum-theme", dark ? "dark" : "light"); }, [dark]);
-  useEffect(() => { window.scrollTo({ top: 0 }); }, [view]);
+  useEffect(() => {
+    if (categoryScrollRef.current) { categoryScrollRef.current = false; return; }
+    window.scrollTo({ top: 0 });
+  }, [view]);
   // /admin URL: entering the panel sets it, leaving clears it to /.
   // The auth view keeps /admin so login returns straight to the panel.
   useEffect(() => {
@@ -527,7 +530,16 @@ export function App() {
   // Instant first paint from the last visit's cached home data; the
   // live query refetches immediately in the background and replaces it.
   const home = useQuery({
-    queryKey: ["home"], queryFn: () => api.getHome({}), refetchInterval: 60_000,
+    queryKey: ["home"],
+    queryFn: () => api.getHome({}, (partial) => {
+      // Core data arrived first: show hero/posts now, let stories
+      // and Q&A fill in when the full result lands. Never overwrite
+      // fuller data (cache or a previous fetch) with a partial.
+      if (!queryClient.getQueryData(["home"])) {
+        queryClient.setQueryData(["home"], partial);
+      }
+    }),
+    refetchInterval: 60_000,
     initialData: () => (demoMode ? undefined : cachedHome() ?? undefined),
     initialDataUpdatedAt: 0,
   });
@@ -619,7 +631,20 @@ export function App() {
     setOpenMenu(null); setView({ kind: "home" });
     window.setTimeout(() => document.getElementById("big-search")?.focus(), 80);
   };
-  const goCategory = (name: string | null) => { setCategory(name); setView({ kind: "home" }); };
+  // Category tap lands directly on that category's posts — not back
+  // at the top of the homepage. Home (null) still goes to the top.
+  const categoryScrollRef = useRef(false);
+  const goCategory = (name: string | null) => {
+    setCategory(name);
+    setView({ kind: "home" });
+    if (name) {
+      categoryScrollRef.current = true;
+      window.setTimeout(() => {
+        document.getElementById("posts-section")
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    }
+  };
 
   return (
     <AuthCtx.Provider value={{ auth, loggedIn, requireAuth, openAuth }}>
@@ -901,11 +926,11 @@ export function App() {
       {home.isPending && (
         <div className="mx-auto max-w-6xl px-4 py-8" aria-label="লোড হচ্ছে" aria-busy="true">
           {/* Hero-shaped skeleton: gradient panel, headline and search pill */}
-          <div className="overflow-hidden rounded-[28px] p-6 sm:p-8" style={{ background: "var(--header-gradient)" }}>
-            <div className="skeleton h-6 w-44 rounded-full opacity-70" />
-            <div className="skeleton mt-4 h-11 w-3/4 max-w-md rounded-2xl opacity-70" />
-            <div className="skeleton mt-3 h-4 w-1/2 max-w-sm rounded-full opacity-60" />
-            <div className="skeleton mt-6 h-14 w-full max-w-xl rounded-full opacity-80" />
+          <div className="overflow-hidden rounded-[28px] p-6 text-white sm:p-8" style={{ background: "var(--header-gradient)" }}>
+            <p className="text-xs font-bold uppercase tracking-widest text-white/80">বাংলাদেশের টেক কমিউনিটি</p>
+            <h1 className="mt-3 text-3xl font-extrabold leading-tight sm:text-4xl">কী খুঁজছেন আজ?</h1>
+            <p className="mt-2 max-w-sm text-sm text-white/85">টিপস, ট্রিকস আর গাইড — পোস্ট আসছে, এক মুহূর্ত…</p>
+            <div className="skeleton mt-6 h-14 w-full max-w-xl rounded-full opacity-80" aria-hidden />
           </div>
           {/* Story row skeleton */}
           <div className="mt-5 flex gap-3 overflow-hidden">
@@ -2026,7 +2051,7 @@ function HomeView(props: {
         )}
 
         {/* Recent posts + sidebar */}
-        <section aria-label="সাম্প্রতিক পোস্ট" className="mt-10 grid gap-6 lg:grid-cols-[1fr_300px]">
+        <section id="posts-section" aria-label="সাম্প্রতিক পোস্ট" className="mt-10 grid scroll-mt-20 gap-6 lg:grid-cols-[1fr_300px]">
           <div>
             <p className="eyebrow">{props.search ? "সার্চ" : props.category ? "ক্যাটাগরি" : "নতুন যা এলো"}</p>
             <h2 className="mb-1 mt-1.5 text-[26px] font-extrabold tracking-tight sm:text-3xl">
