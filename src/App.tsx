@@ -99,20 +99,20 @@ const catImage = (category: string) => CATEGORY_IMAGES[category] ?? (catAi as st
 type PickedImage = { dataBase64: string; mimeType: "image/jpeg"; previewUrl: string };
 
 /** Reads a picked photo, shrinks it to at most 1280px and returns JPEG base64. */
-function pickImage(file: File): Promise<PickedImage> {
+function pickImage(file: File, maxDim = 1280, quality = 0.85): Promise<PickedImage> {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith("image/")) { reject(new Error("ছবির ফাইল দিন")); return; }
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(img.width * scale));
       canvas.height = Math.max(1, Math.round(img.height * scale));
       const ctx2d = canvas.getContext("2d");
       if (!ctx2d) { reject(new Error("ছবি পড়া যায়নি")); return; }
       ctx2d.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      const dataUrl = canvas.toDataURL("image/jpeg", quality);
       resolve({ dataBase64: dataUrl.split(",")[1] ?? "", mimeType: "image/jpeg", previewUrl: dataUrl });
       URL.revokeObjectURL(url);
     };
@@ -148,7 +148,16 @@ function Logo({ onDark = false }: { onDark?: boolean }) {
   );
 }
 
-function Avatar({ member, size = 28 }: { member: { name: string; color: string }; size?: number }) {
+function Avatar({ member, size = 28 }: {
+  member: { name: string; color: string; avatarUrl?: string | null }; size?: number;
+}) {
+  if (member.avatarUrl) {
+    return (
+      <img src={member.avatarUrl} alt="" aria-hidden draggable={false}
+        className="shrink-0 rounded-full object-cover"
+        style={{ width: size, height: size }} />
+    );
+  }
   return (
     <span aria-hidden className="inline-flex shrink-0 items-center justify-center rounded-full font-bold text-white"
       style={{ width: size, height: size, background: member.color, fontSize: size * 0.45 }}>
@@ -2643,12 +2652,27 @@ function ProfileView(props: {
   const [name, setName] = useState("");
   const [bio, setBio] = useState("");
   const [username, setUsername] = useState("");
+  const [avatarPick, setAvatarPick] = useState<PickedImage | null>(null);
+  const [coverPick, setCoverPick] = useState<PickedImage | null>(null);
+  const [removeAvatar, setRemoveAvatar] = useState(false);
+  const [removeCover, setRemoveCover] = useState(false);
   const { auth } = useAuth();
   const update = useMutation({
     mutationFn: () => api.updateProfile({
       name: name.trim(), bio: bio.trim(), username: username.trim().toLowerCase(),
+      ...(avatarPick
+        ? { avatar: { dataBase64: avatarPick.dataBase64, mimeType: avatarPick.mimeType } }
+        : removeAvatar ? { avatar: null } : {}),
+      ...(coverPick
+        ? { cover: { dataBase64: coverPick.dataBase64, mimeType: coverPick.mimeType } }
+        : removeCover ? { cover: null } : {}),
     }),
-    onSuccess: () => { setEditing(false); props.flash("প্রোফাইল আপডেট হয়েছে"); props.invalidate(); },
+    onSuccess: (r) => {
+      setEditing(false); setAvatarPick(null); setCoverPick(null);
+      setRemoveAvatar(false); setRemoveCover(false);
+      props.flash(r.imageWarning || "প্রোফাইল আপডেট হয়েছে");
+      props.invalidate();
+    },
     onError: (e) => props.flash(e instanceof Error ? e.message : "প্রোফাইল আপডেট করা যায়নি"),
   });
   if (!member) return <p className="px-4 py-16 text-center">সদস্য পাওয়া যায়নি।</p>;
@@ -2666,18 +2690,49 @@ function ProfileView(props: {
     .reduce((s, p) => s + p.likes, 0);
   return (
     <main className="mx-auto max-w-4xl px-4 py-6 pb-16">
-      <section className="overflow-hidden rounded-3xl bg-[var(--surface)] shadow-sm">
-        <div className="h-28" style={{ background: "linear-gradient(100deg,#6d28d9,#2563eb 60%,#06b6d4)" }} />
+      <section className="overflow-hidden rounded-3xl bg-[var(--surface)] shadow-md ring-1 ring-[var(--border)]">
+        <div className="relative h-40 overflow-hidden sm:h-52"
+          style={member.coverUrl ? undefined
+            : { background: `linear-gradient(115deg, ${member.color}, #6d28d9 45%, #2563eb 80%, #06b6d4)` }}>
+          {member.coverUrl && (
+            <img src={member.coverUrl} alt={`${member.name}-এর কভার ছবি`}
+              className="absolute inset-0 h-full w-full object-cover" />
+          )}
+          <span aria-hidden className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent" />
+          {isMe && !editing && (
+            <button type="button" aria-label="কভার ছবি বদলান"
+              onClick={() => { setName(member.name); setBio(member.bio); setUsername(member.username); setEditing(true); }}
+              className="absolute bottom-3 right-3 flex items-center gap-1.5 rounded-full bg-black/45 px-3.5 py-2 text-sm font-bold text-white backdrop-blur transition hover:bg-black/65 active:scale-95">
+              <ImagePlus size={16} aria-hidden /> কভার বদলান
+            </button>
+          )}
+        </div>
         <div className="px-5 pb-6 sm:px-7">
-          <div className="-mt-10 flex flex-wrap items-end gap-4">
-            <span className="rounded-full border-4 border-[var(--surface)]"><Avatar member={member} size={84} /></span>
-            {!isMe && <span className="mb-1 ml-auto"><FollowButton member={member} onFollow={props.onFollow} /></span>}
+          <div className="-mt-14 flex flex-wrap items-end gap-4">
+            <span className="relative rounded-full shadow-xl ring-4 ring-[var(--surface)]">
+              <Avatar member={member} size={112} />
+              {isMe && !editing && (
+                <button type="button" aria-label="প্রোফাইল ছবি বদলান"
+                  onClick={() => { setName(member.name); setBio(member.bio); setUsername(member.username); setEditing(true); }}
+                  className="absolute bottom-1 right-1 flex h-9 w-9 items-center justify-center rounded-full bg-violet-700 text-white shadow-lg ring-[3px] ring-[var(--surface)] transition hover:bg-violet-800 active:scale-90">
+                  <ImagePlus size={16} aria-hidden />
+                </button>
+              )}
+            </span>
+            {!isMe && <span className="mb-2 ml-auto"><FollowButton member={member} onFollow={props.onFollow} /></span>}
             {isMe && !editing && (
               <button type="button" onClick={() => { setName(member.name); setBio(member.bio); setUsername(member.username); setEditing(true); }}
-                className="mb-1 ml-auto rounded-full bg-violet-700 px-4 py-2 font-semibold text-white">প্রোফাইল এডিট করুন</button>
+                className="mb-2 ml-auto rounded-full bg-gradient-to-r from-violet-700 to-blue-600 px-5 py-2.5 font-bold text-white shadow-lg shadow-violet-700/25 transition hover:brightness-110 active:scale-95">প্রোফাইল এডিট করুন</button>
             )}
           </div>
-          <h1 className="mt-2 text-2xl font-bold">{member.name}</h1>
+          <h1 className="mt-3 flex flex-wrap items-center gap-2 text-[28px] font-extrabold leading-tight">
+            {member.name}
+            {member.role === "অ্যাডমিন" && (
+              <span className="flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-0.5 text-xs font-extrabold text-amber-950">
+                <ShieldCheck size={13} aria-hidden /> অ্যাডমিন
+              </span>
+            )}
+          </h1>
           <p className="text-[var(--dim)]">@{member.username} · {member.role} · যোগ দিয়েছেন {new Date(member.joinedAt).toLocaleDateString("bn-BD", { month: "long", year: "numeric" })}
             {isMe && auth.user?.email ? <> · {auth.user.email}</> : null}
             {isMe && demoMode ? <> · 🧪 ডেমো মোড</> : null}
@@ -2729,10 +2784,61 @@ function ProfileView(props: {
             </button>
           )}
           {editing && (
-            <form className="mt-5 space-y-3 rounded-2xl bg-[var(--surface2)] p-4" onSubmit={(e: FormEvent) => {
+            <form className="rise mt-5 space-y-4 rounded-3xl bg-[var(--surface2)] p-4 sm:p-5" onSubmit={(e: FormEvent) => {
               e.preventDefault();
               if (name.trim().length >= 2) update.mutate(); else props.flash("নাম লিখুন");
             }}>
+              {/* Cover + profile photo pickers with live preview */}
+              <div>
+                <p className="text-sm font-bold">কভার ছবি</p>
+                <div className="relative mt-1.5 h-32 overflow-hidden rounded-2xl shadow-sm sm:h-40"
+                  style={coverPick || (member.coverUrl && !removeCover) ? undefined
+                    : { background: `linear-gradient(115deg, ${member.color}, #6d28d9 45%, #2563eb 80%, #06b6d4)` }}>
+                  {(coverPick || (member.coverUrl && !removeCover)) && (
+                    <img src={coverPick?.previewUrl ?? member.coverUrl!} alt="কভার ছবির প্রিভিউ"
+                      className="absolute inset-0 h-full w-full object-cover" />
+                  )}
+                  <label className="absolute bottom-2.5 right-2.5 flex cursor-pointer items-center gap-1.5 rounded-full bg-black/50 px-3.5 py-2 text-sm font-bold text-white backdrop-blur transition hover:bg-black/70 active:scale-95">
+                    <ImagePlus size={15} aria-hidden /> কভার বেছে নিন
+                    <input type="file" accept="image/*" aria-label="কভার ছবি বেছে নিন" className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) pickImage(f, 1280, 0.82).then((img) => { setCoverPick(img); setRemoveCover(false); })
+                          .catch(() => props.flash("ছবি পড়া যায়নি"));
+                        e.target.value = "";
+                      }} />
+                  </label>
+                </div>
+                {(member.coverUrl || coverPick) && !removeCover && (
+                  <button type="button" onClick={() => { setCoverPick(null); setRemoveCover(true); }}
+                    className="mt-1.5 text-sm font-semibold text-rose-600">কভার ছবি সরান</button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-4">
+                <span className="rounded-full shadow-md ring-4 ring-[var(--surface)]">
+                  {avatarPick
+                    ? <img src={avatarPick.previewUrl} alt="প্রোফাইল ছবির প্রিভিউ" className="h-20 w-20 rounded-full object-cover" />
+                    : <Avatar member={removeAvatar ? { ...member, avatarUrl: null } : member} size={80} />}
+                </span>
+                <div>
+                  <p className="text-sm font-bold">প্রোফাইল ছবি</p>
+                  <label className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-violet-700 px-4 py-2 text-sm font-bold text-white shadow-md transition hover:bg-violet-800 active:scale-95">
+                    <ImagePlus size={15} aria-hidden /> ছবি বেছে নিন
+                    <input type="file" accept="image/*" aria-label="প্রোফাইল ছবি বেছে নিন" className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) pickImage(f, 512, 0.82).then((img) => { setAvatarPick(img); setRemoveAvatar(false); })
+                          .catch(() => props.flash("ছবি পড়া যায়নি"));
+                        e.target.value = "";
+                      }} />
+                  </label>
+                  {(member.avatarUrl || avatarPick) && !removeAvatar && (
+                    <button type="button" onClick={() => { setAvatarPick(null); setRemoveAvatar(true); }}
+                      className="ml-2 text-sm font-semibold text-rose-600">ছবি সরান</button>
+                  )}
+                  <p className="mt-1.5 text-xs text-[var(--dim)]">ছবি নিজে নিজে ছোট করে সেভ হবে, সাইট ধীর হবে না।</p>
+                </div>
+              </div>
               <div>
                 <label htmlFor="profile-name" className="text-sm font-bold">নাম</label>
                 <input id="profile-name" value={name} onChange={(e) => setName(e.target.value)}
@@ -2751,8 +2857,12 @@ function ProfileView(props: {
                   className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 outline-none" />
               </div>
               <div className="flex gap-2">
-                <button type="submit" disabled={update.isPending} className="rounded-full bg-violet-700 px-5 py-2 font-semibold text-white">সেভ করুন</button>
-                <button type="button" onClick={() => setEditing(false)} className="rounded-full bg-[var(--surface)] px-5 py-2 font-semibold">বাতিল</button>
+                <button type="submit" disabled={update.isPending}
+                  className="flex-1 rounded-full bg-gradient-to-r from-violet-700 to-blue-600 py-3 font-bold text-white shadow-lg shadow-violet-700/25 transition hover:brightness-110 active:scale-[.98] disabled:opacity-60">
+                  {update.isPending ? "সেভ হচ্ছে…" : "সেভ করুন"}
+                </button>
+                <button type="button" onClick={() => { setEditing(false); setAvatarPick(null); setCoverPick(null); setRemoveAvatar(false); setRemoveCover(false); }}
+                  className="rounded-full bg-[var(--surface)] px-5 py-3 font-bold text-[var(--dim)] active:scale-[.98]">বাতিল</button>
               </div>
             </form>
           )}
@@ -3308,8 +3418,8 @@ function CreatePost({ categories, onDone }: {
     status: isAdmin ? "approved" : "pending",
     createdAt: new Date().toISOString(),
     author: auth.profile
-      ? { ...auth.profile, banned: Boolean(auth.profile.banned), userId: auth.profile.userId ?? null, postCount: 0, followers: 0, following: false }
-      : { id: 0, userId: null, isMe: true, isAdmin: true, name: myName, username: "dalim", role: "অ্যাডমিন", bio: "", color: "#6d28d9", points: 0, banned: false, joinedAt: new Date().toISOString(), postCount: 0, followers: 0, following: false },
+      ? { ...auth.profile, banned: Boolean(auth.profile.banned), userId: auth.profile.userId ?? null, avatarUrl: auth.profile.avatarUrl ?? null, coverUrl: auth.profile.coverUrl ?? null, postCount: 0, followers: 0, following: false }
+      : { id: 0, userId: null, isMe: true, isAdmin: true, name: myName, username: "dalim", role: "অ্যাডমিন", bio: "", color: "#6d28d9", points: 0, banned: false, avatarUrl: null, coverUrl: null, joinedAt: new Date().toISOString(), postCount: 0, followers: 0, following: false },
   };
   return (
     <main className="mx-auto max-w-3xl px-4 py-6 pb-16">

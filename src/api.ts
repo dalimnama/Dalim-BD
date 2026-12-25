@@ -33,6 +33,7 @@ type Member = {
   id: number; userId?: string | null; name: string; username: string;
   role: string; bio: string; color: string; points: number; joinedAt: string;
   banned?: boolean;
+  avatarUrl?: string | null; coverUrl?: string | null;
 };
 export type SiteSettings = { announcement: string; maintenance: boolean };
 export type PostStatus = "pending" | "approved" | "rejected" | "hidden";
@@ -392,6 +393,8 @@ const me = (db: Db) => db.members.find((m) => m.username === "dalim") ?? db.memb
 function memberOut(db: Db, m: Member) {
   return {
     ...m,
+    avatarUrl: m.avatarUrl ?? null,
+    coverUrl: m.coverUrl ?? null,
     banned: Boolean(m.banned),
     userId: m.userId ?? null,
     isMe: db.myMemberId !== null && m.id === db.myMemberId,
@@ -647,13 +650,18 @@ const localApi = {
     save();
     return { ok: true };
   },
-  async updateProfile(args: { name: string; bio: string; username?: string }) {
+  async updateProfile(args: {
+    name: string; bio: string; username?: string;
+    avatar?: ImageIn | null; cover?: ImageIn | null;
+  }) {
     const db = load();
     me(db).name = args.name;
     me(db).bio = args.bio;
     if (args.username) me(db).username = sanitizeUsername(args.username);
+    if (args.avatar !== undefined) me(db).avatarUrl = imageUrl(args.avatar ?? undefined);
+    if (args.cover !== undefined) me(db).coverUrl = imageUrl(args.cover ?? undefined);
     save();
-    return { ok: true };
+    return { ok: true, imageWarning: "" };
   },
   async toggleFollow(args: { username: string }) {
     const db = load();
@@ -888,6 +896,7 @@ type MemberRow = {
   id: number; user_id: string | null; name: string; username: string;
   role: string; bio: string; color: string; points: number; joined_at: string;
   banned?: boolean | null;
+  avatar_url?: string | null; cover_url?: string | null;
 };
 type PostRow = {
   id: number; member_id: number; user_id: string | null; category: string;
@@ -918,6 +927,7 @@ const toMember = (r: MemberRow): Member => ({
   id: r.id, userId: r.user_id ?? null, name: r.name, username: r.username,
   role: r.role, bio: r.bio, color: r.color, points: r.points, joinedAt: r.joined_at,
   banned: Boolean(r.banned),
+  avatarUrl: r.avatar_url ?? null, coverUrl: r.cover_url ?? null,
 });
 const toPost = (r: PostRow): Post => ({
   id: r.id, memberId: r.member_id, userId: r.user_id ?? null,
@@ -991,7 +1001,7 @@ const supabaseApi = {
         sbGet<Array<{ question_id: number; user_id: string | null }>>("question_votes?select=question_id,user_id"),
       ]);
     const personal = loadPersonal();
-    // Story likes live in story_likes (story-upgrade.sql). Until Dalim
+    // Story likes live in story_likes (update-2026-12-25.sql). Until Dalim
     // runs that SQL the table is missing — fall back to no likes
     // instead of breaking the home feed.
     let storyLikeRows: Array<{ story_id: number; user_id: string | null }> = [];
@@ -1236,7 +1246,7 @@ const supabaseApi = {
       return { liked: await toggleUserRow("story_likes", "story_id", args.storyId) };
     } catch (e) {
       if (e instanceof Error && /story_likes|404|PGRST205|42P01/.test(e.message)) {
-        throw new Error("স্টোরিতে লাইক চালু করতে Supabase-এ story-upgrade.sql ফাইলটা একবার রান করুন");
+        throw new Error("স্টোরিতে লাইক চালু করতে Supabase-এ update-2026-12-25.sql ফাইলটা একবার রান করুন");
       }
       throw e;
     }
@@ -1251,22 +1261,41 @@ const supabaseApi = {
     return { ok: true };
   },
 
-  async updateProfile(args: { name: string; bio: string; username?: string }) {
+  async updateProfile(args: {
+    name: string; bio: string; username?: string;
+    avatar?: ImageIn | null; cover?: ImageIn | null;
+  }) {
     const author = await requireProfile();
-    const patch: Record<string, string> = { name: args.name, bio: args.bio };
+    const patch: Record<string, string | null> = { name: args.name, bio: args.bio };
     if (args.username) patch.username = sanitizeUsername(args.username);
-    let rows: MemberRow[];
-    try {
-      rows = await sb<MemberRow[]>(`members?user_id=eq.${author.userId}`, {
+    const wantsImages = args.avatar !== undefined || args.cover !== undefined;
+    if (args.avatar !== undefined) patch.avatar_url = imageUrl(args.avatar ?? undefined);
+    if (args.cover !== undefined) patch.cover_url = imageUrl(args.cover ?? undefined);
+    const doPatch = (body: Record<string, string | null>) =>
+      sb<MemberRow[]>(`members?user_id=eq.${author.userId}`, {
         method: "PATCH",
         headers: { Prefer: "return=representation" },
-        body: JSON.stringify(patch),
+        body: JSON.stringify(body),
       });
+    let rows: MemberRow[];
+    let imageWarning = "";
+    try {
+      rows = await doPatch(patch);
     } catch (e) {
-      if (e instanceof Error && (e.message.includes("409") || e.message.includes("duplicate"))) {
+      const msg = e instanceof Error ? e.message : "";
+      if (msg.includes("409") || msg.includes("duplicate")) {
         throw new Error("এই ইউজারনেম আগেই অন্য কেউ নিয়েছে — অন্য নাম দিন");
       }
-      throw e;
+      // avatar_url/cover_url columns arrive with update-2026-12-25.sql.
+      // Until Dalim runs it, save name/bio/username and warn in Bengali
+      // instead of failing the whole profile edit.
+      if (wantsImages && /avatar_url|cover_url|PGRST204|42703|column/.test(msg)) {
+        const { avatar_url: _a, cover_url: _c, ...rest } = patch;
+        rows = await doPatch(rest);
+        imageWarning = "নাম/বায়ো সেভ হয়েছে, কিন্তু ছবি সেভ হয়নি — Supabase-এ update-2026-12-25.sql ফাইলটা একবার রান করুন";
+      } else {
+        throw e;
+      }
     }
     if (!rows[0]) throw new Error("শুধু নিজের প্রোফাইল এডিট করা যাবে");
     myProfileCache = toMember(rows[0]);
@@ -1274,7 +1303,7 @@ const supabaseApi = {
       authState = { ...authState, profile: { ...authState.profile, ...myProfileCache } };
       emitAuth();
     }
-    return { ok: true };
+    return { ok: true, imageWarning };
   },
   async toggleFollow(args: { username: string }) {
     const author = await requireProfile();

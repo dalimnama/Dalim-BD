@@ -960,3 +960,7 @@ create policy "dalimbd delete own or admin" on public.story_likes
   using (auth.uid() = user_id or public.is_admin());
 
 -- শেষ! এখন dalim-bd.vercel.app-এ story খুলে হার্ট চাপলেই লাইক হবে।
+
+-- ---------- প্রোফাইল ছবি + কভার ছবি (update-2026-12-25.sql) ----------
+alter table public.members add column if not exists avatar_url text;
+alter table public.members add column if not exists cover_url  text;
