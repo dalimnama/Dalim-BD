@@ -264,8 +264,8 @@ input:focus, textarea:focus, select:focus { border-color: #7c3aed !important; bo
 /* ---- Scroll reveal: sections/cards fade up one after another ---- */
 .reveal {
   opacity: 0;
-  transform: translateY(22px);
-  transition: opacity .6s ease, transform .6s cubic-bezier(.22,1,.36,1);
+  transform: translateY(26px);
+  transition: opacity .7s ease, transform .7s cubic-bezier(.22,1,.36,1);
   transition-delay: var(--reveal-delay, 0ms);
   will-change: opacity, transform;
 }
@@ -275,4 +275,90 @@ input:focus, textarea:focus, select:focus { border-color: #7c3aed !important; bo
   .story-card, .story-card-img { transition: none; }
   .story-in-right, .story-in-left, .story-zoom, .heart-burst { animation: none; }
   .reveal { opacity: 1; transform: none; transition: none; }
+}
+
+/* ---- Design refresh (reactbits / motionsites / 21st patterns, hand-built) ----
+   One hero moment, one accent, motion in rhythm — transform/opacity only,
+   no WebGL, no new dependencies, so speed stays where the optimisation put it. */
+
+/* Eyebrow label: small, wide-tracked, above big headlines (motionsites grammar) */
+.eyebrow {
+  display: inline-flex; align-items: center; gap: .45rem;
+  font-size: 11px; font-weight: 800; letter-spacing: .05em;
+  text-transform: uppercase; color: var(--accent);
+}
+.eyebrow::before {
+  content: ""; width: 22px; height: 2px; border-radius: 2px;
+  background: linear-gradient(90deg, #7c3aed, #2563eb);
+}
+
+/* Gradient headline word: one word only, slow shimmer (reactbits gradient text) */
+@keyframes gradientShift { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
+.gradient-word {
+  background: linear-gradient(90deg, #fcd34d, #f9a8d4, #fcd34d);
+  background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+  animation: gradientShift 5s ease-in-out infinite alternate;
+}
+
+/* Hero aurora: two soft colour fields drifting very slowly behind the glass
+   shapes (CSS-only aurora; the light alternative to a WebGL background) */
+@keyframes auroraDrift {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); opacity: .75; }
+  50% { transform: translate3d(46px, -18px, 0) scale(1.14); opacity: 1; }
+}
+.hero-aurora {
+  position: absolute; border-radius: 9999px; filter: blur(56px);
+  animation: auroraDrift 16s ease-in-out infinite; will-change: transform, opacity;
+}
+.hero-aurora-b { animation-duration: 21s; animation-direction: reverse; }
+/* Hero melts into the page below instead of ending on a hard edge */
+.hero-bottom-fade {
+  position: absolute; inset-inline: 0; bottom: 0; height: 72px;
+  background: linear-gradient(180deg, transparent, rgba(30, 10, 80, .28));
+}
+
+/* Category marquee: slow loop, edges fade out (reactbits logo-loop pattern).
+   Pauses on hover/focus; reduced-motion turns it into a plain scroll row. */
+.marquee {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent);
+}
+@keyframes marqueeSlide { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.marquee-track {
+  display: flex; width: max-content; gap: .6rem; padding-inline: .3rem;
+  animation: marqueeSlide 42s linear infinite; will-change: transform;
+}
+.marquee:hover .marquee-track, .marquee:focus-within .marquee-track { animation-play-state: paused; }
+
+/* Spotlight card: a soft light follows the cursor on desktop only
+   (reactbits spotlight pattern); touch devices never pay for it. */
+.spotlight { position: relative; }
+.spotlight::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  pointer-events: none; opacity: 0; transition: opacity .35s ease;
+  background: radial-gradient(340px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    rgba(124, 58, 237, .13), transparent 65%);
+}
+@media (hover: hover) and (pointer: fine) {
+  .spotlight:hover::after { opacity: 1; }
+}
+
+/* Category bento: one big tile, the rest smaller — breaks the equal-grid feel */
+.bento-cat { transition: transform .3s cubic-bezier(.22,1,.36,1), box-shadow .3s ease; }
+.bento-cat img { transition: transform .6s cubic-bezier(.22,1,.36,1); }
+@media (hover: hover) {
+  .bento-cat:hover { transform: translateY(-3px); box-shadow: 0 20px 40px rgba(30, 41, 82, .18); }
+  .bento-cat:hover img { transform: scale(1.06); }
+}
+.bento-cat:active { transform: scale(.985); }
+
+@media (prefers-reduced-motion: reduce) {
+  .gradient-word, .hero-aurora { animation: none; }
+  .marquee { overflow-x: auto; -webkit-mask-image: none; mask-image: none; }
+  .marquee-track { animation: none; }
+  .spotlight::after { display: none; }
+  .bento-cat, .bento-cat img { transition: none; }
 }

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUp, Award, Ban, Bell, BellRing, Bookmark, Check, CheckCheck, ChevronDown, ChevronLeft,
@@ -152,6 +152,42 @@ function Reveal({ children, delay = 0, className = "" }: {
       {children}
     </div>
   );
+}
+
+/* Count-up for real community numbers when they scroll into view
+   (reactbits count-up pattern); reduced-motion shows the number at once. */
+function CountUp({ value }: { value: number }) {
+  const ref = useRef<HTMLSpanElement | null>(null);
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      || !("IntersectionObserver" in window)) { setShown(value); return; }
+    let raf = 0;
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      io.disconnect();
+      const t0 = performance.now();
+      const tick = (now: number) => {
+        const p = Math.min(1, (now - t0) / 900);
+        setShown(Math.round(value * (1 - Math.pow(1 - p, 3))));
+        if (p < 1) raf = window.requestAnimationFrame(tick);
+      };
+      raf = window.requestAnimationFrame(tick);
+    }, { threshold: 0.4 });
+    io.observe(el);
+    return () => { io.disconnect(); window.cancelAnimationFrame(raf); };
+  }, [value]);
+  return <span ref={ref}>{bn(shown)}</span>;
+}
+
+/* Spotlight hover: track the cursor into CSS vars (desktop only — the
+   overlay itself is display:none without a fine pointer, see theme.css). */
+function spotMove(e: ReactMouseEvent<HTMLElement>) {
+  const r = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty("--spot-x", `${e.clientX - r.left}px`);
+  e.currentTarget.style.setProperty("--spot-y", `${e.clientY - r.top}px`);
 }
 
 const STORY_DURATION = 5000;
@@ -813,10 +849,33 @@ export function App() {
       )}
 
       {home.isPending && (
-        <div className="mx-auto max-w-6xl px-4 py-8" aria-label="লোড হচ্ছে">
-          <div className="skeleton h-44 rounded-3xl" />
-          <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {[1,2,3,4,5,6].map((i) => <div key={i} className="skeleton h-64 rounded-3xl" />)}
+        <div className="mx-auto max-w-6xl px-4 py-8" aria-label="লোড হচ্ছে" aria-busy="true">
+          {/* Hero-shaped skeleton: gradient panel, headline and search pill */}
+          <div className="overflow-hidden rounded-[28px] p-6 sm:p-8" style={{ background: "var(--header-gradient)" }}>
+            <div className="skeleton h-6 w-44 rounded-full opacity-70" />
+            <div className="skeleton mt-4 h-11 w-3/4 max-w-md rounded-2xl opacity-70" />
+            <div className="skeleton mt-3 h-4 w-1/2 max-w-sm rounded-full opacity-60" />
+            <div className="skeleton mt-6 h-14 w-full max-w-xl rounded-full opacity-80" />
+          </div>
+          {/* Story row skeleton */}
+          <div className="mt-5 flex gap-3 overflow-hidden">
+            {[1,2,3,4,5].map((i) => <div key={i} className="skeleton h-[176px] w-[104px] shrink-0 rounded-2xl sm:h-[196px] sm:w-[116px]" />)}
+          </div>
+          {/* Post card skeletons: thumb, title lines, meta */}
+          <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {[1,2,3,4,5,6].map((i) => (
+              <div key={i} className="overflow-hidden rounded-3xl bg-[var(--surface)] shadow-sm">
+                <div className="skeleton aspect-[16/8] w-full" />
+                <div className="space-y-2.5 p-4">
+                  <div className="skeleton h-5 w-11/12 rounded-full" />
+                  <div className="skeleton h-4 w-3/5 rounded-full" />
+                  <div className="flex items-center gap-2 pt-1">
+                    <div className="skeleton h-6 w-6 rounded-full" />
+                    <div className="skeleton h-3.5 w-24 rounded-full" />
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -864,18 +923,29 @@ export function App() {
       )}
       {data && !maintenanceBlock && view.kind === "categories" && (
         <main className="mx-auto max-w-6xl px-4 py-6 pb-28">
-          <h1 className="mb-4 text-2xl font-bold">সব ক্যাটাগরি</h1>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {data.categories.map((c) => (
-              <button key={c.name} type="button" onClick={() => goCategory(c.name)}
-                className="relative overflow-hidden rounded-2xl text-left shadow-sm">
-                <CatImage category={c.name} alt={`${c.name} ক্যাটাগরির ছবি`} className="h-32 w-full object-cover" />
-                <span aria-hidden className="absolute inset-0" style={{ background: "linear-gradient(180deg,rgba(0,0,0,0) 30%,rgba(0,0,0,.75) 100%)" }} />
-                <span className="absolute inset-x-0 bottom-0 flex items-center justify-between p-4 text-white">
-                  <span className="font-bold">{c.name}</span>
-                  <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-sm font-semibold">{bn(c.count)} পোস্ট</span>
-                </span>
-              </button>
+          <p className="eyebrow">ঘুরে দেখুন</p>
+          <h1 className="mb-1 mt-1.5 text-[26px] font-extrabold tracking-tight sm:text-3xl">সব ক্যাটাগরি</h1>
+          <p className="mb-5 text-sm text-[var(--dim)]">পছন্দের বিষয় বেছে নিন — সেই ক্যাটাগরির সব পোস্ট একসঙ্গে দেখুন।</p>
+          {/* Bento grid: the busiest category gets the big tile */}
+          <div className="grid auto-rows-[118px] grid-cols-2 gap-3 sm:auto-rows-[132px] lg:grid-cols-4">
+            {[...data.categories].sort((a, b) => b.count - a.count).map((c, i) => (
+              <Reveal key={c.name} delay={(i % 8) * 60}
+                className={i === 0 ? "col-span-2 row-span-2" : i === 3 ? "col-span-2" : ""}>
+                <button type="button" onClick={() => goCategory(c.name)}
+                  className="bento-cat relative block h-full w-full overflow-hidden rounded-3xl text-left shadow-sm">
+                  <CatImage category={c.name} alt={`${c.name} ক্যাটাগরির ছবি`} className="absolute inset-0 h-full w-full object-cover" />
+                  <span aria-hidden className="absolute inset-0" style={{ background: "linear-gradient(180deg,rgba(30,10,80,.05) 35%,rgba(30,10,80,.82) 100%)" }} />
+                  {i === 0 && (
+                    <span className="absolute left-3 top-3 flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+                      <Flame size={11} aria-hidden /> সবচেয়ে জনপ্রিয়
+                    </span>
+                  )}
+                  <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 p-3.5 text-white sm:p-4">
+                    <span className={`font-extrabold leading-tight ${i === 0 ? "text-xl sm:text-2xl" : "text-[15px] sm:text-base"}`}>{c.name}</span>
+                    <span className="shrink-0 rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-bold backdrop-blur">{bn(c.count)} পোস্ট</span>
+                  </span>
+                </button>
+              </Reveal>
             ))}
           </div>
         </main>
@@ -963,10 +1033,22 @@ export function App() {
       )}
 
       {view.kind !== "admin" && (
-      <footer className="border-t border-[var(--border)] bg-[var(--surface)] px-4 py-10 pb-28 text-center text-sm text-[var(--dim)] lg:pb-10">
+      <footer className="relative bg-[var(--surface)] px-4 py-10 pb-28 text-center text-sm text-[var(--dim)] lg:pb-10">
+        <span aria-hidden className="absolute inset-x-0 top-0 h-[3px]"
+          style={{ background: "linear-gradient(90deg,#6d28d9,#2563eb,#06b6d4,#6d28d9)" }} />
         <div className="flex justify-center"><Logo /></div>
         <p className="mt-1">প্রশ্ন করুন, উত্তর দিন, পয়েন্ট অর্জন করুন — বাংলাদেশের টেক কমিউনিটি</p>
-        {data && <p className="mt-2">{bn(data.stats.posts)} পোস্ট · {bn(data.stats.members)} সদস্য · {bn(data.stats.questions)} আলোচনা · {bn(data.stats.comments)} কমেন্ট</p>}
+        {data && data.categories.length > 0 && (
+          <nav aria-label="ফুটার ক্যাটাগরি" className="mx-auto mt-5 flex max-w-2xl flex-wrap justify-center gap-2">
+            {data.categories.slice(0, 8).map((c) => (
+              <button key={c.name} type="button" onClick={() => goCategory(c.name)}
+                className="rounded-full bg-[var(--surface2)] px-3.5 py-1.5 text-[13px] font-semibold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-violet-400 active:scale-95">
+                {c.name}
+              </button>
+            ))}
+          </nav>
+        )}
+        {data && <p className="mt-5">{bn(data.stats.posts)} পোস্ট · {bn(data.stats.members)} সদস্য · {bn(data.stats.questions)} আলোচনা · {bn(data.stats.comments)} কমেন্ট</p>}
       </footer>
       )}
 
@@ -1252,7 +1334,9 @@ function PostCard({ post, onPost, onProfile, onLike, onSave, list = false }: {
     <div className="mt-2 flex items-center gap-1">
       <button type="button" aria-label={`${post.title} — লাইক`} aria-pressed={post.liked} onClick={() => onLike(post.id)}
         className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-sm font-semibold transition active:scale-95 ${post.liked ? "bg-rose-500/10 text-rose-600" : "text-[var(--dim)] hover:bg-[var(--surface2)]"}`}>
-        <ThumbsUp size={16} aria-hidden fill={post.liked ? "currentColor" : "none"} />{bn(post.likes)}
+        <span key={String(post.liked)} className={post.liked ? "pop inline-flex" : "inline-flex"}>
+          <ThumbsUp size={16} aria-hidden fill={post.liked ? "currentColor" : "none"} />
+        </span>{bn(post.likes)}
       </button>
       <button type="button" aria-label={`${post.title} — কমেন্ট`} onClick={() => onPost(post.id)}
         className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-sm font-semibold text-[var(--dim)] hover:bg-[var(--surface2)]">
@@ -1262,14 +1346,16 @@ function PostCard({ post, onPost, onProfile, onLike, onSave, list = false }: {
         <button type="button" aria-label={post.saved ? `${post.title} — সেভ সরান` : `${post.title} — সেভ করুন`}
           aria-pressed={post.saved} onClick={() => onSave(post.id)}
           className={`ml-auto flex items-center gap-1 rounded-full px-2.5 py-1 text-sm font-semibold transition active:scale-95 ${post.saved ? "bg-violet-100 text-violet-700" : "text-[var(--dim)] hover:bg-[var(--surface2)]"}`}>
-          <Bookmark size={16} aria-hidden fill={post.saved ? "currentColor" : "none"} />{post.saved ? "সেভ হয়েছে" : "সেভ"}
+          <span key={String(post.saved)} className={post.saved ? "pop inline-flex" : "inline-flex"}>
+            <Bookmark size={16} aria-hidden fill={post.saved ? "currentColor" : "none"} />
+          </span>{post.saved ? "সেভ হয়েছে" : "সেভ"}
         </button>
       )}
     </div>
   );
   if (list) {
     return (
-      <article className="lift card-shadow flex h-full gap-3 overflow-hidden rounded-3xl bg-[var(--surface)] p-3 sm:gap-4 sm:p-4">
+      <article onMouseMove={spotMove} className="lift card-shadow spotlight flex h-full gap-3 overflow-hidden rounded-3xl bg-[var(--surface)] p-3 ring-1 ring-transparent transition-shadow hover:ring-violet-500/25 sm:gap-4 sm:p-4">
         <button type="button" aria-label={post.title} onClick={() => onPost(post.id)} className="relative w-28 shrink-0 overflow-hidden rounded-2xl sm:w-44">
           <PostThumbImg post={post} alt={`${post.category} — ${post.thumbText}`}
             className="h-full min-h-[104px] w-full object-cover" />
@@ -1286,7 +1372,7 @@ function PostCard({ post, onPost, onProfile, onLike, onSave, list = false }: {
     );
   }
   return (
-    <article className="lift card-shadow h-full overflow-hidden rounded-3xl bg-[var(--surface)]">
+    <article onMouseMove={spotMove} className="lift card-shadow spotlight h-full overflow-hidden rounded-3xl bg-[var(--surface)] ring-1 ring-transparent hover:ring-violet-500/25">
       <button type="button" aria-label={post.title} onClick={() => onPost(post.id)} className="block w-full text-left">
         <Thumb post={post} />
       </button>
@@ -1395,6 +1481,9 @@ function HomeView(props: {
       <section ref={heroRef} aria-label="হিরো" className="relative rounded-b-[28px] text-white shadow-[0_24px_48px_rgba(76,29,149,0.28)] sm:rounded-b-[40px]"
         style={{ background: "var(--header-gradient)" }}>
         <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden rounded-b-[28px] sm:rounded-b-[40px]">
+          {/* Aurora colour fields — the hero's one ambient moment (CSS only) */}
+          <span className="hero-aurora -left-20 -top-28 h-72 w-72 bg-fuchsia-400/35" />
+          <span className="hero-aurora hero-aurora-b -bottom-32 right-[8%] h-80 w-80 bg-cyan-300/30" />
           {/* Far layer — drifts down slowly and grows as you scroll (parallax) */}
           <div className="hero-scroll-far absolute inset-0">
             <span className="hero-orb-a absolute -right-24 -top-32 h-80 w-80 rounded-full bg-white/10 blur-[1px]" />
@@ -1429,6 +1518,7 @@ function HomeView(props: {
           </div>
           {/* Light sweep passing across the hero */}
           <span className="hero-shine absolute inset-y-0 left-0 w-1/3" />
+          <span className="hero-bottom-fade" />
           <span className="absolute inset-x-0 bottom-0 h-px bg-white/25" />
         </div>
 
@@ -1436,11 +1526,15 @@ function HomeView(props: {
           <div className={`grid items-center gap-8 ${showFeatured ? "lg:grid-cols-[1.05fr_0.95fr] lg:gap-10" : "mx-auto max-w-3xl"}`}>
             {/* Headline + big search */}
             <div className={showFeatured ? "" : "text-center"}>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-bold ring-1 ring-white/30 sm:text-sm">
-                <Sparkles size={15} aria-hidden className="hero-twinkle text-amber-300" /> বাংলাদেশের টেক কমিউনিটি
+              <span className="inline-flex items-center gap-2 rounded-full bg-white/12 px-3.5 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.04em] ring-1 ring-white/30 backdrop-blur-sm sm:text-xs">
+                <span aria-hidden className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-300 opacity-70" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-300" />
+                </span>
+                বাংলাদেশের টেক কমিউনিটি
               </span>
-              <h1 className="mt-4 text-4xl font-bold leading-[1.15] sm:text-5xl">
-                কী খুঁজছেন <span className="relative inline-block text-amber-300">আজ?
+              <h1 className="mt-4 text-[42px] font-extrabold leading-[1.12] tracking-tight sm:text-6xl">
+                কী খুঁজছেন <span className="relative inline-block"><span className="gradient-word">আজ?</span>
                   <span aria-hidden className="hero-underline absolute inset-x-0 -bottom-1 h-[5px] rounded-full" />
                 </span>
               </h1>
@@ -1560,7 +1654,7 @@ function HomeView(props: {
               ].map((st, i) => (
                 <div key={st.label} className="px-1">
                   <p className="flex items-center justify-center gap-1.5 text-lg font-bold">
-                    <span className="hero-bob text-amber-300" style={{ animationDelay: `${i * 0.45}s` }}>{st.icon}</span>{bn(st.value)}
+                    <span className="hero-bob text-amber-300" style={{ animationDelay: `${i * 0.45}s` }}>{st.icon}</span><CountUp value={st.value} />
                   </p>
                   <p className="text-xs text-white/75">{st.label}</p>
                 </div>
@@ -1765,10 +1859,34 @@ function HomeView(props: {
           )}
         </section>
 
+        {/* Category marquee — a slow, edge-faded band between sections */}
+        {!props.category && !props.search && data.categories.length > 2 && (
+          <Reveal>
+            <nav aria-label="ক্যাটাগরি ঘুরে দেখুন" className="marquee -mx-4 mt-7">
+              <div className="marquee-track py-1">
+                {[0, 1].map((copy) => (
+                  <div key={copy} aria-hidden={copy === 1} className="flex shrink-0 gap-[0.6rem]">
+                    {data.categories.map((c) => (
+                      <button key={`${copy}-${c.name}`} type="button" tabIndex={copy === 1 ? -1 : undefined}
+                        onClick={() => props.onCategory(c.name)}
+                        className="flex shrink-0 items-center gap-2 rounded-full bg-[var(--surface)] py-1.5 pl-1.5 pr-4 text-sm font-bold shadow-sm ring-1 ring-[var(--border)] transition hover:ring-violet-400 active:scale-95">
+                        <CatImage category={c.name} className="h-7 w-10 rounded-full object-cover" />
+                        {c.name}
+                        <span className="rounded-full bg-violet-500/10 px-2 py-0.5 text-[11px] font-bold text-violet-700">{bn(c.count)}</span>
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </nav>
+          </Reveal>
+        )}
+
         {/* Most liked */}
         {!props.category && !props.search && (
           <Reveal><section aria-label="সর্বাধিক পছন্দ" className="mt-8">
-            <h2 className="mb-4 flex items-center gap-2 text-2xl font-bold"><Heart className="text-rose-500" fill="currentColor" aria-hidden /> সর্বাধিক পছন্দ</h2>
+            <p className="eyebrow">কমিউনিটির পছন্দ</p>
+            <h2 className="mb-4 mt-1.5 flex items-center gap-2 text-[26px] font-extrabold tracking-tight sm:text-3xl"><Heart className="text-rose-500" fill="currentColor" aria-hidden /> সর্বাধিক পছন্দ</h2>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {data.mostLiked.map((p, i) => (
                 <Reveal key={p.id} delay={i * 90} className="h-full">
@@ -1783,9 +1901,12 @@ function HomeView(props: {
         {!props.category && !props.search && (
           <Reveal><section aria-label="সাম্প্রতিক আলোচনা" className="mt-10 grid gap-5 lg:grid-cols-[1fr_320px]">
             <div>
-              <div className="mb-4 flex items-center justify-between">
-                <h2 className="flex items-center gap-2 text-2xl font-bold"><MessageCircle className="text-violet-600" aria-hidden /> সাম্প্রতিক আলোচনা</h2>
-                <button type="button" onClick={props.onCommunity} className="font-semibold text-violet-600">সকল দেখুন</button>
+              <div className="mb-4 flex items-end justify-between gap-3">
+                <div>
+                  <p className="eyebrow">প্রশ্ন ও উত্তর</p>
+                  <h2 className="mt-1.5 flex items-center gap-2 text-[26px] font-extrabold tracking-tight sm:text-3xl"><MessageCircle className="text-violet-600" aria-hidden /> সাম্প্রতিক আলোচনা</h2>
+                </div>
+                <button type="button" onClick={props.onCommunity} className="shrink-0 font-semibold text-violet-600">সকল দেখুন</button>
               </div>
               <div className="space-y-3">
                 {data.questions.slice(0, 6).map((q) => (
@@ -1793,7 +1914,10 @@ function HomeView(props: {
                 ))}
               </div>
             </div>
-            <aside className="h-fit rounded-3xl bg-gradient-to-b from-violet-700 to-violet-900 p-6 text-center text-white">
+            <aside className="relative h-fit overflow-hidden rounded-3xl bg-gradient-to-b from-violet-700 via-violet-800 to-indigo-950 p-6 text-center text-white shadow-xl shadow-violet-900/25">
+              <span aria-hidden className="hero-aurora -right-14 -top-20 h-44 w-44 bg-fuchsia-400/35" />
+              <span aria-hidden className="hero-aurora hero-aurora-b -bottom-24 -left-14 h-44 w-44 bg-cyan-300/25" />
+              <div className="relative">
               <Users className="mx-auto" size={36} aria-hidden />
               <h3 className="mt-3 text-xl font-bold">কমিউনিটিতে যোগ দিন</h3>
               <p className="mt-2 text-sm text-white/85">প্রশ্ন করুন, আলোচনায় অংশ নিন, পয়েন্ট অর্জন করুন এবং র‍্যাংক আপ করুন!</p>
@@ -1812,6 +1936,7 @@ function HomeView(props: {
                 <button type="button" onClick={props.onMembers}
                   className="mt-3 w-full rounded-full bg-white/15 py-2 text-sm font-bold ring-1 ring-white/35">পুরো লিডারবোর্ড দেখুন</button>
               </div>
+              </div>
             </aside>
           </section></Reveal>
         )}
@@ -1819,7 +1944,8 @@ function HomeView(props: {
         {/* Recent posts + sidebar */}
         <section aria-label="সাম্প্রতিক পোস্ট" className="mt-10 grid gap-6 lg:grid-cols-[1fr_300px]">
           <div>
-            <h2 className="mb-1 text-2xl font-bold">
+            <p className="eyebrow">{props.search ? "সার্চ" : props.category ? "ক্যাটাগরি" : "নতুন যা এলো"}</p>
+            <h2 className="mb-1 mt-1.5 text-[26px] font-extrabold tracking-tight sm:text-3xl">
               {props.search ? `“${props.search}” — সার্চ ফলাফল` : props.category ?? "সাম্প্রতিক পোস্ট"}
             </h2>
             {props.category && (
@@ -1855,10 +1981,16 @@ function HomeView(props: {
               </div>
             </div>
             {props.posts.length === 0 ? (
-              <div className="mt-6 rounded-2xl bg-[var(--surface)] p-8 text-center shadow-sm">
-                <p className="font-semibold">কোনো পোস্ট পাওয়া যায়নি</p>
-                <p className="mt-1 text-sm text-[var(--dim)]">অন্য শব্দে খুঁজুন, অথবা নিজেই প্রথম পোস্টটি করুন।</p>
-                <button type="button" onClick={props.onCreate} className="mt-4 rounded-full bg-violet-700 px-5 py-2.5 font-semibold text-white">পোস্ট করুন</button>
+              <div className="card-shadow mt-6 rounded-3xl bg-[var(--surface)] p-10 text-center">
+                <span aria-hidden className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-violet-600 to-blue-600 text-white shadow-lg shadow-violet-700/30">
+                  <Search size={28} />
+                </span>
+                <p className="mt-4 text-lg font-extrabold">কোনো পোস্ট পাওয়া যায়নি</p>
+                <p className="mx-auto mt-1 max-w-sm text-sm text-[var(--dim)]">অন্য শব্দে খুঁজুন, অথবা নিজেই প্রথম পোস্টটি করে আলোচনা শুরু করুন।</p>
+                <button type="button" onClick={props.onCreate}
+                  className="mt-5 rounded-full bg-gradient-to-r from-violet-700 to-blue-600 px-6 py-2.5 font-bold text-white shadow-lg shadow-violet-700/25 transition hover:brightness-110 active:scale-95">
+                  পোস্ট করুন
+                </button>
               </div>
             ) : (
               <>
