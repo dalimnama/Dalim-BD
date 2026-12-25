@@ -619,8 +619,11 @@ export function App() {
       )}
       {view.kind === "admin" ? (
       <header className="sticky top-0 z-40 pt-safe">
-        <div className={`relative text-white transition-shadow duration-300 ${scrolled ? "shadow-[0_12px_32px_rgba(76,29,149,0.38)]" : "shadow-none"}`}
+        <div className={`relative overflow-hidden text-white transition-shadow duration-300 ${scrolled ? "shadow-[0_12px_32px_rgba(76,29,149,0.38)]" : "shadow-none"}`}
           style={{ background: "var(--header-gradient)" }}>
+          <span aria-hidden className="hero-aurora -top-20 right-[18%] h-40 w-40 bg-fuchsia-300/30" />
+          <span aria-hidden className="absolute inset-x-0 bottom-0 h-[2px]"
+            style={{ background: "linear-gradient(90deg,#f59e0b,#ec4899,#06b6d4)" }} />
           <div className="relative mx-auto flex h-[60px] max-w-6xl items-center gap-2.5 px-3 sm:h-[68px] sm:px-4">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-400 text-amber-950 shadow-md shadow-amber-900/30 ring-1 ring-white/40">
               <ShieldCheck size={22} aria-hidden />
@@ -630,7 +633,7 @@ export function App() {
                 <span className="truncate text-[17px] font-extrabold tracking-tight sm:text-lg">Dalim BD</span>
                 <span className="shrink-0 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-950">Admin</span>
                 {data && data.pendingPosts.length > 0 && (
-                  <span className="shrink-0 rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-bold text-white">{bn(data.pendingPosts.length)}টি অপেক্ষায়</span>
+                  <span className="flex shrink-0 items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-bold text-white"><span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />{bn(data.pendingPosts.length)}টি অপেক্ষায়</span>
                 )}
               </span>
               <span className="block truncate text-xs font-medium text-white/80">অ্যাডমিন প্যানেল — পুরো সাইট এখান থেকে control করুন</span>

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Ban, Check, CheckCheck, Clock, Eye, EyeOff, Flame, FileText, HelpCircle,
-  LayoutDashboard, Megaphone, MessageCircle, Pin, ShieldCheck, Sparkles,
+  LayoutDashboard, Megaphone, MessageCircle, Pin, Search, ShieldCheck, Sparkles,
   Trash2, UserPlus, Users, X, type LucideIcon,
 } from "lucide-react";
 import { api, demoMode } from "./api";
@@ -83,7 +83,12 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
   );
 
   const postRow = (post: Post) => (
-    <article key={post.id} className={`card-shadow rise flex gap-3 overflow-hidden rounded-3xl bg-[var(--surface)] p-3 ring-1 sm:gap-4 sm:p-4 ${post.status === "pending" ? "ring-amber-400/60" : "ring-[var(--border)]"}`}>
+    <article key={post.id} className={`card-shadow rise relative flex gap-3 overflow-hidden rounded-3xl bg-[var(--surface)] p-3 pl-4 ring-1 transition hover:shadow-md sm:gap-4 sm:p-4 sm:pl-5 ${post.status === "pending" ? "ring-amber-400/60" : "ring-[var(--border)]"}`}>
+      <span aria-hidden className={`absolute inset-y-0 left-0 w-1 bg-gradient-to-b ${
+        post.status === "pending" ? "from-amber-400 to-orange-500"
+        : post.status === "approved" ? "from-emerald-400 to-teal-500"
+        : post.status === "hidden" ? "from-slate-400 to-slate-500"
+        : "from-rose-500 to-red-500"}`} />
       <button type="button" aria-label={post.title} onClick={() => onPost(post.id)}
         className="relative w-24 shrink-0 overflow-hidden rounded-2xl sm:w-40">
         <PostThumbImg post={post} alt={`${post.category} — ${post.thumbText}`}
@@ -144,8 +149,8 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
     { id: "settings", label: "সেটিংস", icon: Megaphone },
   ];
 
-  const statCard = (label: string, value: number, Icon: LucideIcon, grad: string) => (
-    <div className="group relative overflow-hidden rounded-3xl bg-[var(--surface)] p-4 shadow-sm ring-1 ring-[var(--border)] transition hover:-translate-y-0.5 hover:shadow-md">
+  const statCard = (label: string, value: number, Icon: LucideIcon, grad: string, highlight = false) => (
+    <div className={`group relative overflow-hidden rounded-3xl bg-[var(--surface)] p-4 shadow-sm ring-1 transition hover:-translate-y-0.5 hover:shadow-md ${highlight ? "ring-2 ring-amber-400/70" : "ring-[var(--border)]"}`}>
       <span aria-hidden className={`absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${grad}`} />
       <span className={`flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br ${grad} text-white shadow-md`}>
         <Icon size={20} aria-hidden />
@@ -156,7 +161,9 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
   );
   const empty = (text: string) => (
     <div className="rounded-3xl border-2 border-dashed border-[var(--border)] bg-[var(--surface)] p-8 text-center text-[var(--dim)]">
-      <Sparkles size={26} className="mx-auto mb-2 text-violet-400" aria-hidden />
+      <span className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-violet-600 to-blue-500 text-white shadow-lg shadow-violet-700/25">
+        <Sparkles size={26} aria-hidden />
+      </span>
       <p className="font-medium">{text}</p>
     </div>
   );
@@ -195,8 +202,9 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
       {/* Admin hero strip */}
       <section className="relative overflow-hidden rounded-[28px] p-5 text-white shadow-lg shadow-violet-900/25 sm:p-6"
         style={{ background: "var(--header-gradient)" }}>
+        <span aria-hidden className="hero-aurora -right-16 -top-24 h-64 w-64 bg-fuchsia-300/40" />
+        <span aria-hidden className="hero-aurora hero-aurora-b -bottom-28 left-[38%] h-56 w-56 bg-cyan-300/30" />
         <span aria-hidden className="absolute -right-10 -top-14 h-44 w-44 rounded-[36px] bg-white/10 ring-1 ring-white/20" />
-        <span aria-hidden className="absolute -bottom-16 right-24 h-32 w-32 rounded-full bg-blue-400/20" />
         <div className="relative flex flex-col gap-4 md:flex-row md:items-center md:gap-5">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-3">
@@ -211,22 +219,23 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
                 )}
               </h1>
             </div>
-            <p className="mt-3 max-w-xl text-sm leading-relaxed text-white/85">
+            <p className="mt-2 text-[11px] font-extrabold uppercase tracking-[0.18em] text-amber-200">Dalim BD · Control Room</p>
+            <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-white/85">
               স্বাগতম{auth.profile ? `, ${auth.profile.name.split(" ")[0]}` : ""}! পুরো সাইট এখান থেকেই control করুন।
               {demoMode ? " ডেটা শুধু এই ব্রাউজারেই থাকবে।" : ""}
             </p>
           </div>
           {ad && (
             <div className="grid shrink-0 grid-cols-3 gap-2 md:flex">
-              <span className="rounded-2xl bg-white/15 px-2 py-2.5 text-center ring-1 ring-white/25 md:px-4">
+              <span className="rounded-2xl bg-white/15 px-2 py-2.5 text-center ring-1 ring-white/25 backdrop-blur-sm md:px-4">
                 <span className="block text-lg font-extrabold leading-none">{bn(ad.counts.members)}</span>
                 <span className="mt-1 block whitespace-nowrap text-[11px] font-medium text-white/80">সদস্য</span>
               </span>
-              <span className="rounded-2xl bg-white/15 px-2 py-2.5 text-center ring-1 ring-white/25 md:px-4">
+              <span className="rounded-2xl bg-white/15 px-2 py-2.5 text-center ring-1 ring-white/25 backdrop-blur-sm md:px-4">
                 <span className="block text-lg font-extrabold leading-none">{bn(ad.counts.postsApproved)}</span>
                 <span className="mt-1 block whitespace-nowrap text-[11px] font-medium text-white/80">live পোস্ট</span>
               </span>
-              <span className={`rounded-2xl px-2 py-2.5 text-center ring-1 md:px-4 ${ad.counts.postsPending > 0 ? "bg-rose-600 ring-rose-300/50" : "bg-white/15 ring-white/25"}`}>
+              <span className={`rounded-2xl px-2 py-2.5 text-center ring-1 backdrop-blur-sm md:px-4 ${ad.counts.postsPending > 0 ? "bg-rose-600 ring-rose-300/50" : "bg-white/15 ring-white/25"}`}>
                 <span className="block text-lg font-extrabold leading-none">{bn(ad.counts.postsPending)}</span>
                 <span className="mt-1 block whitespace-nowrap text-[11px] font-medium text-white/85">অপেক্ষায়</span>
               </span>
@@ -236,7 +245,7 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
       </section>
 
       <nav aria-label="অ্যাডমিন মেনু"
-        className="no-scrollbar sticky top-[68px] z-30 mt-4 flex gap-1.5 overflow-x-auto rounded-[22px] bg-[var(--surface)] p-1.5 shadow-md ring-1 ring-[var(--border)] sm:top-[76px]">
+        className="no-scrollbar sticky top-[68px] z-30 mt-4 flex gap-1.5 overflow-x-auto rounded-[22px] bg-[var(--surface)]/92 p-1.5 shadow-lg shadow-violet-900/10 ring-1 ring-[var(--border)] backdrop-blur-xl sm:top-[76px]">
         {tabs.map(({ id, label, icon: Icon, badge }) => (
           <button key={id} type="button" onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined}
             className={`relative flex shrink-0 items-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-sm font-bold transition active:scale-95 sm:flex-1 sm:justify-center ${
@@ -262,10 +271,25 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
       )}
 
       {ad && tab === "dashboard" && (<>
+        {ad.counts.postsPending > 0 && (
+          <button type="button"
+            onClick={() => { setPostFilter("pending"); setTab("posts"); }}
+            className="rise mt-5 flex w-full items-center gap-3 rounded-3xl bg-gradient-to-r from-amber-500 to-orange-500 p-4 text-left text-white shadow-lg shadow-amber-600/25 transition hover:brightness-105 active:scale-[0.99]">
+            <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/20 ring-1 ring-white/40">
+              <Clock size={22} aria-hidden />
+              <span aria-hidden className="absolute -right-1 -top-1 h-3 w-3 animate-pulse rounded-full bg-rose-600 ring-2 ring-white" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-extrabold">{bn(ad.counts.postsPending)}টি পোস্ট অনুমোদনের অপেক্ষায়</span>
+              <span className="block text-sm text-white/85">চাপ দিলেই pending পোস্টগুলো review করতে পারবেন</span>
+            </span>
+            <span aria-hidden className="shrink-0 rounded-full bg-white px-3.5 py-1.5 text-sm font-extrabold text-amber-700">Review</span>
+          </button>
+        )}
         <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {statCard("মোট সদস্য", ad.counts.members, Users, "from-violet-600 to-blue-500")}
           {statCard("live পোস্ট", ad.counts.postsApproved, CheckCheck, "from-emerald-500 to-teal-500")}
-          {statCard("অনুমোদনের অপেক্ষায়", ad.counts.postsPending, Clock, "from-amber-500 to-orange-500")}
+          {statCard("অনুমোদনের অপেক্ষায়", ad.counts.postsPending, Clock, "from-amber-500 to-orange-500", ad.counts.postsPending > 0)}
           {statCard("লুকানো পোস্ট", ad.counts.postsHidden, EyeOff, "from-slate-500 to-slate-600")}
           {statCard("বাতিল পোস্ট", ad.counts.postsRejected, X, "from-rose-500 to-red-500")}
           {statCard("কমেন্ট", ad.counts.comments, MessageCircle, "from-sky-500 to-blue-600")}
@@ -284,7 +308,7 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
         <div className="space-y-2">
           {ad.members.slice(0, 5).map((m) => (
             <button key={m.id} type="button" onClick={() => onProfile(m.username)}
-              className="flex w-full items-center gap-3 rounded-3xl bg-[var(--surface)] p-3 text-left shadow-sm ring-1 ring-[var(--border)] transition hover:shadow-md">
+              className="flex w-full items-center gap-3 rounded-3xl bg-[var(--surface)] p-3 text-left shadow-sm ring-1 ring-[var(--border)] transition hover:-translate-y-0.5 hover:shadow-md hover:ring-violet-300">
               <Avatar member={m as Member} size={40} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-2">
@@ -314,9 +338,12 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
               {label}
             </button>
           ))}
-          <input value={postSearch} onChange={(e) => setPostSearch(e.target.value)}
-            placeholder="পোস্ট বা লেখক খুঁজুন…" aria-label="পোস্ট খুঁজুন"
-            className="min-w-[180px] flex-1 rounded-full bg-[var(--surface)] px-4 py-2 shadow-sm outline-none ring-violet-500 focus:ring-2" />
+          <label className="relative min-w-[180px] flex-1">
+            <Search size={17} aria-hidden className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+            <input value={postSearch} onChange={(e) => setPostSearch(e.target.value)}
+              placeholder="পোস্ট বা লেখক খুঁজুন…" aria-label="পোস্ট খুঁজুন"
+              className="w-full rounded-full bg-[var(--surface)] py-2 pl-10 pr-4 shadow-sm outline-none ring-violet-500 focus:ring-2" />
+          </label>
         </div>
         <div className="mt-4 space-y-3">
           {filteredPosts.length === 0 ? empty("এই filter-এ কোনো পোস্ট নেই।")
@@ -325,9 +352,12 @@ export default function AdminView({ data, onPost, onProfile, flash, invalidate }
       </>)}
 
       {ad && tab === "members" && (<>
-        <input value={memberSearch} onChange={(e) => setMemberSearch(e.target.value)}
-          placeholder="সদস্যের নাম বা username খুঁজুন…" aria-label="সদস্য খুঁজুন"
-          className="mt-6 w-full rounded-full bg-[var(--surface)] px-4 py-2.5 shadow-sm outline-none ring-violet-500 focus:ring-2" />
+        <label className="relative mt-6 block">
+          <Search size={17} aria-hidden className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+          <input value={memberSearch} onChange={(e) => setMemberSearch(e.target.value)}
+            placeholder="সদস্যের নাম বা username খুঁজুন…" aria-label="সদস্য খুঁজুন"
+            className="w-full rounded-full bg-[var(--surface)] py-2.5 pl-11 pr-4 shadow-sm outline-none ring-violet-500 focus:ring-2" />
+        </label>
         <div className="mt-4 space-y-3">
           {filteredMembers.length === 0 ? empty("কোনো সদস্য পাওয়া যায়নি।")
             : filteredMembers.map((m) => {
