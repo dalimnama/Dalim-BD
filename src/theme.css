@@ -260,6 +260,15 @@ input:focus, textarea:focus, select:focus { border-color: #7c3aed !important; bo
 .story-zoom { animation: storyZoomSlow 5.2s ease-out both; }
 @keyframes heartBurst { 0% { transform: scale(.4); opacity: 0; } 35% { transform: scale(1.35); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
 .heart-burst { animation: heartBurst .38s cubic-bezier(.22,1,.36,1) both; }
+/* Double-tap love react in the story viewer (Facebook-style pop + float + fade) */
+@keyframes storyLovePop {
+  0% { transform: translate(-50%, -50%) scale(.3) rotate(-10deg); opacity: 0; }
+  25% { transform: translate(-50%, -50%) scale(1.18) rotate(3deg); opacity: 1; }
+  45% { transform: translate(-50%, -52%) scale(.94) rotate(0deg); opacity: 1; }
+  70% { transform: translate(-50%, -58%) scale(1) rotate(0deg); opacity: 1; }
+  100% { transform: translate(-50%, -78%) scale(1.05) rotate(0deg); opacity: 0; }
+}
+.story-love-pop { animation: storyLovePop .85s cubic-bezier(.22,1,.36,1) both; }
 
 /* ---- Scroll reveal: sections/cards fade up one after another ---- */
 .reveal {
@@ -273,7 +282,7 @@ input:focus, textarea:focus, select:focus { border-color: #7c3aed !important; bo
 
 @media (prefers-reduced-motion: reduce) {
   .story-card, .story-card-img { transition: none; }
-  .story-in-right, .story-in-left, .story-zoom, .heart-burst { animation: none; }
+  .story-in-right, .story-in-left, .story-zoom, .heart-burst, .story-love-pop { animation: none; }
   .reveal { opacity: 1; transform: none; transition: none; }
 }
 

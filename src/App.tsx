@@ -207,6 +207,9 @@ function StoryViewer({ groups, startAuthorId, onClose, flash, invalidate }: {
   const holdTimer = useRef<number | null>(null);
   const heldRef = useRef(false);
   const touchX = useRef<number | null>(null);
+  const lastCenterTap = useRef<{ t: number; x: number; y: number; storyId: number } | null>(null);
+  const [loveBurst, setLoveBurst] = useState<{ key: number; x: number; y: number } | null>(null);
+  const loveTimer = useRef<number | null>(null);
 
   const group = groups[gIdx];
   const story = group?.stories[Math.min(sIdx, group.stories.length - 1)];
@@ -241,6 +244,8 @@ function StoryViewer({ groups, startAuthorId, onClose, flash, invalidate }: {
   useEffect(() => {
     if (story) markStorySeen(story.id);
     setProgress(0);
+    setLoveBurst(null);
+    lastCenterTap.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [story?.id]);
 
@@ -308,6 +313,31 @@ function StoryViewer({ groups, startAuthorId, onClose, flash, invalidate }: {
     if (heldRef.current) setPaused(false);
   };
 
+  // Double tap/click in the middle of the story = love react (Facebook-style):
+  // big heart pops where tapped and the story gets liked. Already liked stays
+  // liked (no unlike) — only the heart animation replays. The left/right tap
+  // zones keep their single-tap previous/next behaviour untouched.
+  const centerTap = (e: ReactMouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (heldRef.current || confirmDelete) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const rx = (e.clientX - rect.left) / rect.width;
+    const ry = (e.clientY - rect.top) / rect.height;
+    if (rx < 0.3 || rx > 0.7 || ry < 0.18 || ry > 0.82) { lastCenterTap.current = null; return; }
+    const now = performance.now();
+    const last = lastCenterTap.current;
+    if (last && last.storyId === story.id && now - last.t < 350
+      && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 90) {
+      lastCenterTap.current = null;
+      if (loveTimer.current) window.clearTimeout(loveTimer.current);
+      setLoveBurst({ key: now, x: rx * 100, y: ry * 100 });
+      loveTimer.current = window.setTimeout(() => setLoveBurst(null), 900);
+      if (!likeInfo.liked && requireAuth()) like.mutate(story.id);
+    } else {
+      lastCenterTap.current = { t: now, x: e.clientX, y: e.clientY, storyId: story.id };
+    }
+  };
+
   return (
     <div role="dialog" aria-modal="true" aria-label={`${group.author.name}-এর স্টোরি`}
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/90 backdrop-blur-sm sm:p-4"
@@ -315,7 +345,7 @@ function StoryViewer({ groups, startAuthorId, onClose, flash, invalidate }: {
       <div key={story.id}
         className={`relative h-full w-full overflow-hidden bg-black text-white shadow-2xl sm:aspect-[9/16] sm:h-auto sm:max-h-[92vh] sm:max-w-[420px] sm:rounded-[28px] ${dir === 1 ? "story-in-right" : "story-in-left"}`}
         style={isTextStory ? { background: grad(story.gradient) } : undefined}
-        onClick={(e) => e.stopPropagation()}
+        onClick={centerTap}
         onPointerDown={pressStart} onPointerUp={pressEnd} onPointerLeave={pressEnd}
         onTouchStart={(e) => { touchX.current = e.touches[0]?.clientX ?? null; }}
         onTouchEnd={(e) => {
@@ -394,6 +424,16 @@ function StoryViewer({ groups, startAuthorId, onClose, flash, invalidate }: {
               {story.text}
             </p>
           )
+        )}
+
+        {/* Double-tap love heart */}
+        {loveBurst && (
+          <span key={loveBurst.key} aria-hidden
+            className="story-love-pop pointer-events-none absolute z-30"
+            style={{ left: `${loveBurst.x}%`, top: `${loveBurst.y}%` }}>
+            <Heart size={112} fill="#f43f5e" stroke="#fff" strokeWidth={1.2}
+              style={{ filter: "drop-shadow(0 10px 28px rgba(244,63,94,.55))" }} />
+          </span>
         )}
 
         {/* Bottom actions */}
