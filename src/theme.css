@@ -1,0 +1,233 @@
+@import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --text-xs: 12px; --text-xs--line-height: 16px;
+  --text-sm: 14px; --text-sm--line-height: 20px;
+  --text-base: 16px; --text-base--line-height: 24px;
+  --text-lg: 18px; --text-lg--line-height: 28px;
+  --text-xl: 20px; --text-xl--line-height: 28px;
+  --text-2xl: 24px; --text-2xl--line-height: 32px;
+  --text-3xl: 30px; --text-3xl--line-height: 38px;
+  --text-4xl: 36px; --text-4xl--line-height: 44px;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #edf1f8;
+  --surface: #ffffff;
+  --surface2: #f1f4fa;
+  --text: #17233b;
+  --dim: #5d6b82;
+  --border: #dde4f0;
+  --accent: #6d28d9;
+  --on-accent: #ffffff;
+  --radius: 16px;
+  --shadow: 0 10px 30px rgba(30, 41, 82, .08);
+  /* Header shares the big-search banner's violet→blue gradient so the
+     header and the page below it read as one design. */
+  --header-gradient: linear-gradient(90deg, #5b21b6 0%, #6d28d9 45%, #1d4ed8 100%);
+  --header-text: #ffffff;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+.forum-dark {
+  color-scheme: dark;
+  --bg: #080f1e;
+  --surface: #111b30;
+  --surface2: #1a2745;
+  --text: #eaf0fb;
+  --dim: #9fb0c9;
+  --border: #263653;
+  --accent: #a78bfa;
+  --on-accent: #1e1040;
+  --shadow: 0 12px 32px rgba(0, 0, 0, .35);
+  --header-gradient: linear-gradient(90deg, #3b1470 0%, #4c1d95 45%, #1e3a8a 100%);
+}
+
+html { scroll-behavior: smooth; overflow-x: clip; }
+body { overflow-x: clip; max-width: 100%; }
+body { font-family: "Hind Siliguri", system-ui, sans-serif; }
+::selection { background: #c4b5fd; color: #2e1065; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { scrollbar-width: none; }
+
+.card-shadow { box-shadow: var(--shadow); }
+.lift { transition: transform .22s ease, box-shadow .22s ease; }
+@media (hover: hover) {
+  .lift:hover { transform: translateY(-3px); box-shadow: 0 18px 38px rgba(30, 41, 82, .14); }
+}
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.rise { animation: rise .45s ease both; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.skeleton {
+  background: linear-gradient(100deg, var(--surface2) 40%, var(--border) 50%, var(--surface2) 60%);
+  background-size: 200% 100%; animation: shimmer 1.4s infinite;
+}
+@keyframes pop { 0% { transform: scale(.6); } 60% { transform: scale(1.15); } 100% { transform: scale(1); } }
+.pop { animation: pop .3s ease both; }
+
+:focus-visible { outline: 3px solid rgba(124, 58, 237, .45); outline-offset: 2px; }
+input, textarea, select { transition: border-color .18s ease, box-shadow .18s ease; }
+input:focus, textarea:focus, select:focus { border-color: #7c3aed !important; box-shadow: 0 0 0 3px rgba(124, 58, 237, .16); }
+
+/* ---- Hero decorative shapes: gentle 3D-feel motion (transform/opacity only) ---- */
+@keyframes heroDriftA {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(-28px, 22px, 0) scale(1.07); }
+}
+@keyframes heroDriftB {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1.05); }
+  50% { transform: translate3d(26px, -20px, 0) scale(0.96); }
+}
+@keyframes heroFloatY {
+  0%, 100% { transform: translateY(-9px); }
+  50% { transform: translateY(11px); }
+}
+@keyframes heroSpin { to { transform: rotate(360deg); } }
+@keyframes heroPulseRing {
+  0% { transform: scale(0.72); opacity: 0.55; }
+  70% { opacity: 0.12; }
+  100% { transform: scale(1.25); opacity: 0; }
+}
+@keyframes heroTwinkle {
+  0%, 100% { transform: scale(0.7) rotate(0deg); opacity: 0.35; }
+  50% { transform: scale(1.15) rotate(25deg); opacity: 1; }
+}
+@keyframes heroShineSweep {
+  0%, 62% { transform: translateX(-160%) skewX(-18deg); }
+  88%, 100% { transform: translateX(260%) skewX(-18deg); }
+}
+@keyframes heroUnderlineDraw {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes heroBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+@keyframes heroCardFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+
+.hero-orb-a { animation: heroDriftA 14s ease-in-out infinite; }
+.hero-orb-b { animation: heroDriftB 18s ease-in-out infinite; }
+.hero-ring-spin { animation: heroSpin 46s linear infinite; }
+.hero-ring-spin-rev { animation: heroSpin 34s linear infinite reverse; }
+.hero-orbit { animation: heroSpin 11s linear infinite; }
+.hero-pulse-ring { animation: heroPulseRing 5.5s ease-out infinite; }
+.hero-float { animation: heroFloatY 6s ease-in-out infinite; }
+.hero-float-slow { animation: heroFloatY 9s ease-in-out infinite; }
+.hero-twinkle { animation: heroTwinkle 3.2s ease-in-out infinite; }
+.hero-bob { display: inline-flex; animation: heroBob 3.6s ease-in-out infinite; }
+.hero-shine {
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.14), transparent);
+  animation: heroShineSweep 8s ease-in-out infinite;
+}
+.hero-underline {
+  transform-origin: left center;
+  background: linear-gradient(90deg, rgba(252,211,77,.35), #fcd34d, rgba(252,211,77,.35));
+  animation: heroUnderlineDraw .9s cubic-bezier(.22,1,.36,1) .35s both;
+}
+/* Glassy 3D sphere: offset highlight + inner shade + cast shadow */
+.hero-sphere {
+  border-radius: 9999px;
+  background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.95) 0%, rgba(255,255,255,.38) 26%, rgba(196,181,253,.34) 54%, rgba(76,29,149,.5) 100%);
+  box-shadow: inset -10px -12px 20px rgba(30,10,80,.38), inset 6px 8px 14px rgba(255,255,255,.35), 0 22px 34px rgba(30,10,80,.38);
+}
+.hero-sphere-blue {
+  background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.95) 0%, rgba(255,255,255,.34) 26%, rgba(147,197,253,.36) 54%, rgba(30,58,138,.52) 100%);
+}
+.hero-sphere-amber {
+  background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.95) 0%, rgba(254,243,199,.55) 28%, rgba(251,191,36,.42) 58%, rgba(146,64,14,.5) 100%);
+}
+@keyframes heroDiamondFloat {
+  0%, 100% { transform: translateY(-8px) rotate(45deg); }
+  50% { transform: translateY(10px) rotate(45deg); }
+}
+.hero-diamond {
+  border-radius: 22%;
+  background: linear-gradient(135deg, rgba(255,255,255,.55), rgba(167,139,250,.28) 55%, rgba(76,29,149,.45));
+  box-shadow: inset -6px -8px 14px rgba(30,10,80,.35), inset 5px 6px 10px rgba(255,255,255,.4), 0 18px 28px rgba(30,10,80,.35);
+  animation: heroDiamondFloat 7.5s ease-in-out infinite;
+}
+.hero-dots {
+  background-image: radial-gradient(rgba(255,255,255,.5) 1.6px, transparent 1.7px);
+  background-size: 16px 16px;
+  -webkit-mask-image: radial-gradient(closest-side, #000 30%, transparent 100%);
+  mask-image: radial-gradient(closest-side, #000 30%, transparent 100%);
+  animation: heroDriftB 20s ease-in-out infinite;
+}
+/* Scroll-linked parallax: --hero-scroll goes 0→1 as the hero scrolls away.
+   Far shapes drift down and grow, near shapes rush up past the viewer. */
+.hero-scroll-far, .hero-scroll-mid, .hero-scroll-near { will-change: transform; }
+.hero-scroll-far {
+  transform: translate3d(calc(var(--hero-scroll, 0) * -38px), calc(var(--hero-scroll, 0) * 56px), 0)
+    rotate(calc(var(--hero-scroll, 0) * 7deg)) scale(calc(1 + var(--hero-scroll, 0) * 0.15));
+}
+.hero-scroll-mid {
+  transform: translate3d(calc(var(--hero-scroll, 0) * 34px), calc(var(--hero-scroll, 0) * -76px), 0)
+    rotate(calc(var(--hero-scroll, 0) * -9deg));
+}
+.hero-scroll-near {
+  transform: translate3d(calc(var(--hero-scroll, 0) * -20px), calc(var(--hero-scroll, 0) * -124px), 0)
+    rotate(calc(var(--hero-scroll, 0) * 13deg)) scale(calc(1 - var(--hero-scroll, 0) * 0.1));
+}
+/* The one accent shape: a quiet glass squircle in the hero's own violet tones */
+@keyframes heroSquircleFloat {
+  0%, 100% { transform: translateY(-6px) rotate(-3deg); }
+  50% { transform: translateY(8px) rotate(3deg); }
+}
+.hero-squircle {
+  position: relative;
+  border-radius: 32%;
+  background: linear-gradient(135deg, rgba(255,255,255,.13), rgba(167,139,250,.07) 55%, rgba(96,165,250,.05));
+  border: 1.5px solid rgba(255,255,255,.30);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 18px 36px rgba(30,10,80,.18);
+  animation: heroSquircleFloat 8s ease-in-out infinite;
+}
+.hero-squircle::after {
+  content: "";
+  position: absolute;
+  inset: 11px;
+  border-radius: 30%;
+  border: 1px solid rgba(255,255,255,.16);
+}
+.hero-single {
+  transform: rotate(calc(12deg + var(--hero-scroll, 0) * 38deg)) scale(calc(1 + var(--hero-scroll, 0) * 0.14));
+  opacity: calc(1 - var(--hero-scroll, 0) * 0.35);
+}
+/* Featured card: soft float on the frame, slight 3D tilt of the card on hover */
+.hero-card-3d { animation: rise .45s ease both, heroCardFloat 8s ease-in-out .5s infinite; }
+@media (hover: hover) {
+  .hero-card-tilt { transition: transform .45s cubic-bezier(.22,1,.36,1), box-shadow .45s ease; }
+  .hero-card-3d:hover .hero-card-tilt {
+    transform: perspective(1100px) rotateY(-3.5deg) rotateX(2deg) translateY(-3px);
+    box-shadow: 0 30px 56px rgba(30,10,80,.45);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .rise, .pop, .skeleton { animation: none; }
+  .lift { transition: none; }
+  .hero-orb-a, .hero-orb-b, .hero-ring-spin, .hero-ring-spin-rev, .hero-orbit,
+  .hero-pulse-ring, .hero-float, .hero-float-slow, .hero-twinkle, .hero-bob,
+  .hero-shine, .hero-underline, .hero-diamond, .hero-dots, .hero-card-3d, .hero-squircle {
+    animation: none;
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+}
+
+.pt-safe{padding-top:env(safe-area-inset-top)}
+.pb-safe{padding-bottom:env(safe-area-inset-bottom)}
