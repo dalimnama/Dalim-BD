@@ -21,7 +21,7 @@
 // Personal things (saved posts, following, notifications) stay in the
 // visitor's browser, kept separate per logged-in account.
 
-import { createClient, type Session, type User } from "@supabase/supabase-js";
+import type { Session, SupabaseClient, User } from "@supabase/supabase-js";
 
 export type ApiResponse<T, K extends keyof T> = T[K] extends (
   ...args: never[]
@@ -92,11 +92,51 @@ export const supabaseEnabled = Boolean(
 );
 export const demoMode = !supabaseEnabled;
 
-const supabase = supabaseEnabled
-  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+// Warm the connection to Supabase before the first REST query fires,
+// so DNS + TLS do not sit in front of the home feed on mobile.
+if (supabaseEnabled && typeof document !== "undefined") {
+  const link = document.createElement("link");
+  link.rel = "preconnect";
+  link.href = SUPABASE_URL;
+  link.crossOrigin = "anonymous";
+  document.head.appendChild(link);
+}
+
+// The Supabase JS client is only needed for auth — all data goes
+// through plain REST fetch below. It is a heavy library, so it loads
+// lazily: a logged-out visitor with no stored session never downloads
+// it at all, and everyone else fetches it in parallel with first paint
+// instead of blocking on it.
+let supabaseClient: SupabaseClient | null = null;
+let supabasePromise: Promise<SupabaseClient> | null = null;
+function loadSupabase(): Promise<SupabaseClient> {
+  if (supabaseClient) return Promise.resolve(supabaseClient);
+  supabasePromise ??= import("@supabase/supabase-js").then(({ createClient }) => {
+    supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
-    })
-  : null;
+    });
+    supabaseClient.auth.onAuthStateChange((_event, session) => {
+      // Defer: calling Supabase APIs inside this callback can deadlock.
+      window.setTimeout(() => { void applySession(session).catch(() => emitAuth()); }, 0);
+    });
+    return supabaseClient;
+  });
+  return supabasePromise;
+}
+// True when this browser may already hold a session (or is returning
+// from an email/OAuth link) — only then is the auth client needed on
+// first load.
+function mayHaveSession(): boolean {
+  try {
+    if (/access_token=|refresh_token=|type=(recovery|signup|magiclink|invite)/.test(window.location.hash)) return true;
+    if (new URLSearchParams(window.location.search).has("code")) return true;
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key && /^sb-.*-auth-token$/.test(key)) return true;
+    }
+  } catch { /* storage unavailable — treat as logged out */ }
+  return false;
+}
 
 export type AuthProfile = Member & {
   postCount: number; followers: number; following: boolean; isMe: boolean;
@@ -202,15 +242,14 @@ export async function getAuthState(): Promise<AuthState> {
     };
     return authState;
   }
-  const { data } = await supabase!.auth.getSession();
+  // Logged-out visitor: no stored session, nothing to restore — skip
+  // downloading the auth library entirely.
+  if (!supabaseClient && !currentSession && !mayHaveSession()) {
+    return applySession(null);
+  }
+  const supabase = await loadSupabase();
+  const { data } = await supabase.auth.getSession();
   return applySession(data.session);
-}
-
-if (supabase) {
-  supabase.auth.onAuthStateChange((_event, session) => {
-    // Defer: calling Supabase APIs inside this callback can deadlock.
-    window.setTimeout(() => { void applySession(session).catch(() => emitAuth()); }, 0);
-  });
 }
 
 function authErrorBn(message: string): Error {
@@ -224,7 +263,8 @@ function authErrorBn(message: string): Error {
 }
 
 export async function signIn(email: string, password: string): Promise<AuthState> {
-  if (!supabase) throw new Error("ডেমো মোডে লগইন নেই — Supabase key বসালে লগইন চালু হবে");
+  if (demoMode) throw new Error("ডেমো মোডে লগইন নেই — Supabase key বসালে লগইন চালু হবে");
+  const supabase = await loadSupabase();
   const { data, error } = await supabase.auth.signInWithPassword({ email, password });
   if (error) throw authErrorBn(error.message);
   return applySession(data.session);
@@ -234,7 +274,8 @@ export async function signIn(email: string, password: string): Promise<AuthState
 export async function signUp(args: {
   name: string; username: string; email: string; password: string;
 }): Promise<{ needsEmailConfirm: boolean }> {
-  if (!supabase) throw new Error("ডেমো মোডে সাইনআপ নেই — Supabase key বসালে চালু হবে");
+  if (demoMode) throw new Error("ডেমো মোডে সাইনআপ নেই — Supabase key বসালে চালু হবে");
+  const supabase = await loadSupabase();
   const { data, error } = await supabase.auth.signUp({
     email: args.email, password: args.password,
     options: {
@@ -248,7 +289,8 @@ export async function signUp(args: {
 }
 
 export async function signInWithGoogle(): Promise<void> {
-  if (!supabase) throw new Error("ডেমো মোডে লগইন নেই");
+  if (demoMode) throw new Error("ডেমো মোডে লগইন নেই");
+  const supabase = await loadSupabase();
   const { error } = await supabase.auth.signInWithOAuth({
     provider: "google",
     options: { redirectTo: window.location.origin },
@@ -257,7 +299,8 @@ export async function signInWithGoogle(): Promise<void> {
 }
 
 export async function resetPassword(email: string): Promise<void> {
-  if (!supabase) throw new Error("ডেমো মোডে পাসওয়ার্ড রিসেট নেই");
+  if (demoMode) throw new Error("ডেমো মোডে পাসওয়ার্ড রিসেট নেই");
+  const supabase = await loadSupabase();
   const { error } = await supabase.auth.resetPasswordForEmail(email, {
     redirectTo: window.location.origin,
   });
@@ -265,7 +308,8 @@ export async function resetPassword(email: string): Promise<void> {
 }
 
 export async function signOut(): Promise<void> {
-  if (!supabase) return;
+  if (demoMode) return;
+  const supabase = await loadSupabase();
   await supabase.auth.signOut();
   await applySession(null);
 }
@@ -273,7 +317,8 @@ export async function signOut(): Promise<void> {
 async function requireProfile(): Promise<Member> {
   if (demoMode) throw new Error("ডেমো মোড");
   if (!currentSession) {
-    const { data } = await supabase!.auth.getSession();
+    const supabase = await loadSupabase();
+    const { data } = await supabase.auth.getSession();
     if (data.session) await applySession(data.session);
   }
   if (!currentSession) throw new Error("আগে লগইন করুন");

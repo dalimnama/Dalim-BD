@@ -447,6 +447,36 @@ export function App() {
   const [category, setCategory] = useState<string | null>(null);
   const [storyViewer, setStoryViewer] = useState<{ groups: StoryGroup[]; authorId: number } | null>(null);
   const [seenTick, setSeenTick] = useState(0);
+  // Story viewer + phone back button: opening the viewer pushes one
+  // history entry, so Back closes only the story (like the ✕ button)
+  // instead of leaving the site. Closing with ✕ consumes that entry
+  // via history.back(), with the resulting popstate suppressed so the
+  // page underneath does not jump or reset.
+  const storyOpenRef = useRef(false);
+  const storyHistoryRef = useRef(false);
+  const suppressPopRef = useRef(false);
+  const closeStoryViewer = (fromBackButton = false) => {
+    if (!storyOpenRef.current) return;
+    storyOpenRef.current = false;
+    setStoryViewer(null);
+    setSeenTick((t) => t + 1);
+    if (storyHistoryRef.current) {
+      storyHistoryRef.current = false;
+      if (!fromBackButton) {
+        suppressPopRef.current = true;
+        window.history.back();
+      }
+    }
+  };
+  const openStoryViewer = (groups: StoryGroup[], authorId: number) => {
+    storyOpenRef.current = true;
+    setStoryViewer({ groups, authorId });
+    if (!storyHistoryRef.current) {
+      storyHistoryRef.current = true;
+      window.history.pushState({ dalimbdStory: true }, "",
+        window.location.pathname + window.location.search + window.location.hash);
+    }
+  };
   const [notice, setNotice] = useState("");
   const [auth, setAuth] = useState<AuthState>({
     mode: demoMode ? "demo" : "supabase", loading: !demoMode, user: null, profile: null,
@@ -480,11 +510,16 @@ export function App() {
   }, [view]);
   useEffect(() => {
     const onPop = () => {
+      // Back while the story viewer is open: close only the story.
+      if (storyOpenRef.current) { closeStoryViewer(true); return; }
+      // The popstate from closing the story with ✕: already handled.
+      if (suppressPopRef.current) { suppressPopRef.current = false; return; }
       const path = window.location.pathname.replace(/\/+$/, "");
       setView(path === "/admin" ? { kind: "admin" } : { kind: "home" });
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Refetch every 30s so other visitors' new posts/likes appear without
@@ -905,9 +940,9 @@ export function App() {
         <HomeView data={data} posts={filteredPosts} category={category} search={search} onSearch={setSearch}
           onCategory={goCategory} onPost={openPost} onProfile={openProfile}
           onLike={guardedLike} onCommunity={() => setView({ kind: "community" })}
-          onStory={(authorId) => setStoryViewer({
-            groups: groupStories(data.stories, loadSeenStories()), authorId,
-          })}
+          onStory={(authorId) => openStoryViewer(
+            groupStories(data.stories, loadSeenStories()), authorId,
+          )}
           seenTick={seenTick} onCreate={goCreate}
           onVote={guardedVote} onSave={guardedSave} onMembers={() => setView({ kind: "members" })} flash={flash} invalidate={invalidate} />
       )}
@@ -1028,27 +1063,61 @@ export function App() {
       )}
       {storyViewer && (
         <StoryViewer groups={storyViewer.groups} startAuthorId={storyViewer.authorId}
-          onClose={() => { setStoryViewer(null); setSeenTick((t) => t + 1); }}
+          onClose={() => closeStoryViewer()}
           flash={flash} invalidate={invalidate} />
       )}
 
       {view.kind !== "admin" && (
-      <footer className="relative bg-[var(--surface)] px-4 py-10 pb-28 text-center text-sm text-[var(--dim)] lg:pb-10">
+      <footer className="relative overflow-hidden bg-[var(--surface)] px-4 pb-28 pt-12 text-sm text-[var(--dim)] lg:pb-10">
         <span aria-hidden className="absolute inset-x-0 top-0 h-[3px]"
           style={{ background: "linear-gradient(90deg,#6d28d9,#2563eb,#06b6d4,#6d28d9)" }} />
-        <div className="flex justify-center"><Logo /></div>
-        <p className="mt-1">প্রশ্ন করুন, উত্তর দিন, পয়েন্ট অর্জন করুন — বাংলাদেশের টেক কমিউনিটি</p>
-        {data && data.categories.length > 0 && (
-          <nav aria-label="ফুটার ক্যাটাগরি" className="mx-auto mt-5 flex max-w-2xl flex-wrap justify-center gap-2">
-            {data.categories.slice(0, 8).map((c) => (
-              <button key={c.name} type="button" onClick={() => goCategory(c.name)}
-                className="rounded-full bg-[var(--surface2)] px-3.5 py-1.5 text-[13px] font-semibold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-violet-400 active:scale-95">
-                {c.name}
+        {/* Soft aurora glow behind the footer (CSS only, no image cost) */}
+        <span aria-hidden className="pointer-events-none absolute -top-24 left-1/2 h-56 w-[34rem] max-w-none -translate-x-1/2 rounded-full opacity-25 blur-3xl"
+          style={{ background: "radial-gradient(closest-side,#7c3aed,transparent)" }} />
+        <span aria-hidden className="pointer-events-none absolute -bottom-28 right-[-6rem] h-48 w-72 rounded-full opacity-20 blur-3xl"
+          style={{ background: "radial-gradient(closest-side,#2563eb,transparent)" }} />
+        <div className="relative mx-auto max-w-4xl text-center">
+          <p className="eyebrow justify-center">বাংলাদেশের টেক কমিউনিটি</p>
+          <div className="mt-3 flex justify-center"><Logo /></div>
+          <p className="mx-auto mt-2 max-w-md leading-relaxed">
+            প্রশ্ন করুন, উত্তর দিন, পয়েন্ট অর্জন করুন — টিপস, ট্রিকস আর গাইডে এগিয়ে যান সবাই মিলে।
+          </p>
+          <nav aria-label="ফুটার মেনু" className="mx-auto mt-6 flex max-w-xl flex-wrap justify-center gap-2">
+            {[
+              { label: "হোম", run: () => goCategory(null) },
+              { label: "কমিউনিটি", run: () => setView({ kind: "community" }) },
+              { label: "শীর্ষ সদস্য", run: () => setView({ kind: "members" }) },
+              { label: "পোস্ট করুন", run: goCreate },
+              loggedIn
+                ? { label: "আমার প্রোফাইল", run: goMyProfile }
+                : { label: "লগইন করুন", run: openAuth },
+            ].map((l) => (
+              <button key={l.label} type="button" onClick={l.run}
+                className="rounded-full bg-[var(--surface2)] px-4 py-2 text-[13px] font-bold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:text-violet-700 hover:ring-violet-400 active:scale-95">
+                {l.label}
               </button>
             ))}
           </nav>
-        )}
-        {data && <p className="mt-5">{bn(data.stats.posts)} পোস্ট · {bn(data.stats.members)} সদস্য · {bn(data.stats.questions)} আলোচনা · {bn(data.stats.comments)} কমেন্ট</p>}
+          {data && (
+            <dl className="mx-auto mt-8 grid max-w-lg grid-cols-4 gap-2 sm:gap-3" aria-label="কমিউনিটির পরিসংখ্যান">
+              {[
+                { label: "পোস্ট", value: data.stats.posts },
+                { label: "সদস্য", value: data.stats.members },
+                { label: "আলোচনা", value: data.stats.questions },
+                { label: "কমেন্ট", value: data.stats.comments },
+              ].map((s) => (
+                <div key={s.label} className="rounded-2xl bg-[var(--surface2)] px-1 py-3 ring-1 ring-[var(--border)]">
+                  <dd className="text-lg font-extrabold leading-none text-[var(--text)] sm:text-xl">{bn(s.value)}</dd>
+                  <dt className="mt-1 text-[11px] font-semibold">{s.label}</dt>
+                </div>
+              ))}
+            </dl>
+          )}
+          <div className="mx-auto mt-8 flex max-w-2xl flex-col items-center gap-1 border-t border-[var(--border)] pt-5 text-[13px] sm:flex-row sm:justify-between">
+            <p>© {bn(new Date().getFullYear())} Dalim BD — সর্বস্বত্ব সংরক্ষিত</p>
+            <p>ভালো পোস্ট করুন, সবাইকে সাহায্য করুন 💜</p>
+          </div>
+        </div>
       </footer>
       )}
 
@@ -2029,15 +2098,6 @@ function HomeView(props: {
                   </li>
                 ))}
               </ul>
-            </div>
-            <div className="rounded-2xl bg-[var(--surface)] p-4 shadow-sm">
-              <h3 className="mb-3 text-lg font-bold">আরও দেখুন</h3>
-              {["Android Custom Rom", "Apps review", "Tools"].map((name) => (
-                <button key={name} type="button" onClick={() => props.onCategory(name)}
-                  className="flex w-full items-center justify-between border-b border-[var(--border)] py-3 text-left last:border-0">
-                  {name}<ChevronRight size={18} className="text-[var(--dim)]" aria-hidden />
-                </button>
-              ))}
             </div>
           </aside>
         </section>

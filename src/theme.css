@@ -309,8 +309,12 @@ input:focus, textarea:focus, select:focus { border-color: #7c3aed !important; bo
   50% { transform: translate3d(46px, -18px, 0) scale(1.14); opacity: 1; }
 }
 .hero-aurora {
-  position: absolute; border-radius: 9999px; filter: blur(56px);
-  animation: auroraDrift 16s ease-in-out infinite; will-change: transform, opacity;
+  position: absolute; border-radius: 9999px;
+  /* Soft edge via mask instead of filter: blur() — same aurora look,
+     but no expensive blur repaint on every animation frame (mobile). */
+  -webkit-mask-image: radial-gradient(closest-side, #000 30%, transparent 72%);
+  mask-image: radial-gradient(closest-side, #000 30%, transparent 72%);
+  animation: auroraDrift 16s ease-in-out infinite;
 }
 .hero-aurora-b { animation-duration: 21s; animation-direction: reverse; }
 /* Hero melts into the page below instead of ending on a hard edge */
