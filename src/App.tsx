@@ -8,7 +8,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
-  api, demoMode, getAuthState, resetPassword, signIn, signInWithGoogle,
+  api, demoMode, getAuthState, cachedHome, earlyUid, resetPassword, signIn, signInWithGoogle,
   signOut, signUp, subscribeAuth, type AuthState,
 } from "./api";
 import {
@@ -524,7 +524,13 @@ export function App() {
 
   // Refetch every 30s so other visitors' new posts/likes appear without
   // a manual reload (Supabase mode). Design is unchanged.
-  const home = useQuery({ queryKey: ["home"], queryFn: () => api.getHome({}), refetchInterval: 60_000 });
+  // Instant first paint from the last visit's cached home data; the
+  // live query refetches immediately in the background and replaces it.
+  const home = useQuery({
+    queryKey: ["home"], queryFn: () => api.getHome({}), refetchInterval: 60_000,
+    initialData: () => (demoMode ? undefined : cachedHome() ?? undefined),
+    initialDataUpdatedAt: 0,
+  });
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["home"] });
     void queryClient.invalidateQueries({ queryKey: ["post"] });
@@ -537,10 +543,16 @@ export function App() {
   // Keep login state in sync (initial load, login/logout, Google redirect).
   useEffect(() => {
     let alive = true;
+    let lastUid: string | null = earlyUid();
     const apply = (next: AuthState) => {
       if (!alive) return;
       setAuth(next);
-      invalidate();
+      // Only refetch when the identity changes (login/logout). The
+      // initial restore used to invalidate too, doubling every load:
+      // the home query had already fetched with the stored token.
+      const uid = next.user?.id ?? null;
+      if (uid !== lastUid) invalidate();
+      lastUid = uid;
     };
     void getAuthState().then(apply).catch(() => {
       if (alive) setAuth((a) => ({ ...a, loading: false }));

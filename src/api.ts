@@ -150,6 +150,36 @@ export type AuthState = {
   profile: AuthProfile | null;
 };
 
+// The stored session's access token, read synchronously so the first
+// REST queries can go out immediately (with the right RLS identity)
+// instead of waiting for the auth library to download and restore.
+// The library still loads in the background to refresh the token.
+function storedAccessToken(): { token: string; uid: string } | null {
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (!key || !/^sb-.*-auth-token$/.test(key)) continue;
+      const raw = JSON.parse(window.localStorage.getItem(key) ?? "null") as
+        | { access_token?: string; expires_at?: number; user?: { id?: string };
+            currentSession?: { access_token?: string; expires_at?: number; user?: { id?: string } } }
+        | null;
+      const sess = raw?.currentSession ?? raw;
+      const token = sess?.access_token;
+      if (!token) continue;
+      if (sess?.expires_at && sess.expires_at * 1000 < Date.now() + 10_000) continue;
+      let uid = sess?.user?.id ?? "";
+      if (!uid) {
+        const payload = JSON.parse(atob(token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { sub?: string };
+        uid = payload.sub ?? "";
+      }
+      if (uid) return { token, uid };
+    }
+  } catch { /* storage unavailable — anonymous first paint */ }
+  return null;
+}
+const earlySession = typeof window !== "undefined" && supabaseEnabled ? storedAccessToken() : null;
+export const earlyUid = (): string | null => earlySession?.uid ?? null;
+
 let authState: AuthState = {
   mode: demoMode ? "demo" : "supabase", loading: supabaseEnabled,
   user: null, profile: null,
@@ -175,7 +205,8 @@ export function sanitizeUsername(raw: string): string {
 // when the chosen username was already taken.
 async function ensureProfile(user: User): Promise<Member> {
   if (myProfileCache && myProfileCache.userId === user.id) return myProfileCache;
-  const rows = await sbGet<MemberRow[]>(
+  const rows = await sbGetLight<MemberRow[]>(
+    `members?user_id=eq.${user.id}&select=${MEMBER_COLS}&limit=1`,
     `members?user_id=eq.${user.id}&select=*&limit=1`,
   );
   if (rows[0]) { myProfileCache = toMember(rows[0]); return myProfileCache; }
@@ -309,6 +340,7 @@ export async function resetPassword(email: string): Promise<void> {
 
 export async function signOut(): Promise<void> {
   if (demoMode) return;
+  clearHomeCache();
   const supabase = await loadSupabase();
   await supabase.auth.signOut();
   await applySession(null);
@@ -915,7 +947,7 @@ async function sb<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers: {
       apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${currentSession?.access_token ?? SUPABASE_ANON_KEY}`,
+      Authorization: `Bearer ${currentSession?.access_token ?? earlySession?.token ?? SUPABASE_ANON_KEY}`,
       "Content-Type": "application/json",
       ...(init.headers ?? {}),
     },
@@ -1050,10 +1082,28 @@ function requireNotBanned(author: Member) {
   if (author.banned) throw new Error(BANNED_MSG);
 }
 
+const HOME_CACHE_KEY = "dalimbd-home-cache-v1";
+export function cachedHome(): Awaited<ReturnType<typeof supabaseApi.getHome>> | null {
+  try {
+    const raw = window.localStorage.getItem(HOME_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Awaited<ReturnType<typeof supabaseApi.getHome>>;
+    return Array.isArray(parsed?.posts) ? parsed : null;
+  } catch { return null; }
+}
+export function clearHomeCache() {
+  try { window.localStorage.removeItem(HOME_CACHE_KEY); } catch { /* ignore */ }
+}
+
 const supabaseApi = {
   async getHome(_args: Record<string, never>) {
-    const auth = await getAuthState();
-    const uid = auth.user?.id ?? null;
+    // Do NOT wait for auth before fetching: the stored token (above)
+    // already gives these queries the right identity, and the profile
+    // is derived from the members rows below. Auth restores/refreshes
+    // in the background; if the token had expired, its completion
+    // invalidates and refetches with the fresh session.
+    void getAuthState().catch(() => undefined);
+    const uid = currentUid() ?? earlySession?.uid ?? null;
     // Everything in parallel, only the columns the UI uses. Members
     // come without cover_url (a big base64 photo per member); the
     // profile page fetches its own cover via getMemberCover().
@@ -1083,6 +1133,8 @@ const supabaseApi = {
         ).catch(() => [] as Array<{ story_id: number; user_id: string | null }>),
         fetchSettings(),
       ]);
+    const myRow = uid ? memberRows.find((m) => m.user_id === uid) : undefined;
+    const myProfile = myRow ? toMember(myRow) : (myProfileCache && myProfileCache.userId === uid ? myProfileCache : null);
     const personal = loadPersonal();
     const myStoryLikes = uid
       ? storyLikeRows.filter((l) => l.user_id === uid).map((l) => l.story_id) : [];
@@ -1127,7 +1179,7 @@ const supabaseApi = {
       likedPosts: myLikes, savedPosts: personal.savedPosts,
       votedQuestions: myVotes, likedComments: [], likedStories: myStoryLikes,
       following: personal.following, nextId: 0,
-      myMemberId: auth.profile?.id ?? null,
+      myMemberId: myProfile?.id ?? null,
     };
     // RLS already hid other people's pending/rejected/hidden posts.
     // The public feed shows approved only; the author additionally
@@ -1136,15 +1188,15 @@ const supabaseApi = {
     const allVisible = db.posts.map((p) => postOut(db, p));
     const posts = allVisible.filter((p) => p.status === "approved")
       .sort((a, b) => Number(b.featured) - Number(a.featured));
-    const admin = Boolean(auth.profile && isAdminRole(auth.profile.role));
+    const admin = Boolean(myProfile && isAdminRole(myProfile.role));
     const byStatus = (st: PostStatus) => admin
       ? allVisible.filter((p) => p.status === st) : [];
     const members = db.members.map((m) => memberOut(db, m));
     const byId = new Map(members.map((m) => [m.id, m]));
-    return {
+    const result = {
       posts,
-      myPosts: auth.profile
-        ? allVisible.filter((p) => p.author.id === auth.profile!.id) : [],
+      myPosts: myProfile
+        ? allVisible.filter((p) => p.author.id === myProfile.id) : [],
       pendingPosts: byStatus("pending"),
       hiddenPosts: byStatus("hidden"),
       rejectedPosts: byStatus("rejected"),
@@ -1169,12 +1221,19 @@ const supabaseApi = {
       },
       notifications: db.notifications.slice(0, 30),
       unreadCount: db.notifications.filter((n) => !n.isRead).length,
-      me: (auth.profile
-        ? members.find((m) => m.id === auth.profile!.id) ?? null
+      me: (myProfile
+        ? members.find((m) => m.id === myProfile.id) ?? null
         : null) as AuthProfile | null,
       announcement: settings.announcement,
       maintenance: settings.maintenance,
     };
+    // Persist for instant first paint on the next visit; the live
+    // query still refetches in the background and replaces it.
+    try {
+      const json = JSON.stringify(result);
+      if (json.length < 2_500_000) window.localStorage.setItem(HOME_CACHE_KEY, json);
+    } catch { /* storage full/unavailable — cache is best-effort */ }
+    return result;
   },
 
   // Cover photos are fetched only when a profile opens, not with the
@@ -1191,8 +1250,8 @@ const supabaseApi = {
   },
 
   async getPost(args: { id: number }) {
-    const auth = await getAuthState();
-    const uid = auth.user?.id ?? null;
+    void getAuthState().catch(() => undefined);
+    const uid = currentUid() ?? earlySession?.uid ?? null;
     const [postRows, commentRows, memberRows, likeRows] = await Promise.all([
       sbGet<PostRow[]>(`posts?id=eq.${args.id}&select=*&limit=1`),
       sbGet<CommentRow[]>(`comments?post_id=eq.${args.id}&select=id,post_id,user_id,author_name,body,created_at&order=created_at.asc`),
@@ -1220,7 +1279,7 @@ const supabaseApi = {
         notifications: [], likedPosts: mine ? [row.id] : [],
         savedPosts: personal.savedPosts, votedQuestions: [],
         likedComments: myCommentLikes, following: personal.following, nextId: 0,
-        myMemberId: auth.profile?.id ?? null,
+        myMemberId: memberRows.find((m) => m.user_id === uid)?.id ?? null,
       };
       if (!viewedThisSession.has(row.id)) {
         viewedThisSession.add(row.id);
