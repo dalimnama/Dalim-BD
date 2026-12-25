@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowUp, Award, Bell, BellRing, Bookmark, Check, CheckCheck, ChevronDown, ChevronLeft,
+  ArrowUp, Award, Ban, Bell, BellRing, Bookmark, Check, CheckCheck, ChevronDown, ChevronLeft,
   ChevronRight, Clock, Edit3, Eye, EyeOff, Flame, Heart, Home, ImagePlus, LayoutGrid, List,
-  LogIn, LogOut, Menu, MessageCircle, Moon, PencilLine, Plus, Search, Send, ShieldCheck, Sparkles, Sun, ThumbsUp,
+  FileText, HelpCircle, LayoutDashboard, LogIn, LogOut, Megaphone, Menu, MessageCircle, Moon, PencilLine, Pin, Plus, Search, Send, ShieldCheck, Sparkles, Sun, ThumbsUp,
   Trash2, TrendingUp, Trophy, User, UserCheck, UserPlus, Users, X,
   type LucideIcon,
 } from "lucide-react";
@@ -173,6 +173,11 @@ function Thumb({ post, tall = false }: { post: Post; tall?: boolean }) {
         className="absolute inset-0 h-full w-full object-cover" loading="lazy" />
       <span aria-hidden className="absolute inset-0" style={{ background: "linear-gradient(180deg,rgba(0,0,0,.18) 0%,rgba(0,0,0,0) 38%,rgba(0,0,0,.72) 100%)" }} />
       <span aria-hidden className="absolute left-3 top-3 rounded-full bg-violet-700/90 px-2.5 py-0.5 text-[11px] font-bold text-white">{post.category}</span>
+      {post.featured && (
+        <span className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+          <Pin size={11} aria-hidden /> পিন করা
+        </span>
+      )}
       <p className="absolute inset-x-0 bottom-0 px-4 pb-3 text-left text-lg font-bold leading-snug text-white drop-shadow sm:text-xl">{post.thumbText}</p>
     </div>
   );
@@ -180,7 +185,9 @@ function Thumb({ post, tall = false }: { post: Post; tall?: boolean }) {
 
 export function App() {
   const queryClient = useQueryClient();
-  const [view, setView] = useState<View>({ kind: "home" });
+  const [view, setView] = useState<View>(() =>
+    window.location.pathname.replace(/\/+$/, "") === "/admin"
+      ? { kind: "admin" } : { kind: "home" });
   const [dark, setDark] = useState(() => localStorage.getItem("forum-theme") === "dark");
   const [search, setSearch] = useState("");
   const [openMenu, setOpenMenu] = useState<"cat" | "profile" | "mobile" | null>(null);
@@ -199,6 +206,24 @@ export function App() {
 
   useEffect(() => { localStorage.setItem("forum-theme", dark ? "dark" : "light"); }, [dark]);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [view]);
+  // /admin URL: entering the panel sets it, leaving clears it to /.
+  // The auth view keeps /admin so login returns straight to the panel.
+  useEffect(() => {
+    const path = window.location.pathname.replace(/\/+$/, "");
+    if (view.kind === "admin" && path !== "/admin") {
+      window.history.pushState(null, "", "/admin");
+    } else if (view.kind !== "admin" && view.kind !== "auth" && path === "/admin") {
+      window.history.pushState(null, "", "/");
+    }
+  }, [view]);
+  useEffect(() => {
+    const onPop = () => {
+      const path = window.location.pathname.replace(/\/+$/, "");
+      setView(path === "/admin" ? { kind: "admin" } : { kind: "home" });
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   // Refetch every 30s so other visitors' new posts/likes appear without
   // a manual reload (Supabase mode). Design is unchanged.
@@ -207,6 +232,7 @@ export function App() {
     void queryClient.invalidateQueries({ queryKey: ["home"] });
     void queryClient.invalidateQueries({ queryKey: ["post"] });
     void queryClient.invalidateQueries({ queryKey: ["answers"] });
+    void queryClient.invalidateQueries({ queryKey: ["admin"] });
   };
   const flash = (msg: string) => { setNotice(msg); window.setTimeout(() => setNotice(""), 2600); };
 
@@ -235,7 +261,17 @@ export function App() {
     openAuth();
     return false;
   };
-  const goCreate = () => { if (requireAuth()) setView({ kind: "create" }); };
+  const goAdmin = () => { setOpenMenu(null); setView({ kind: "admin" }); };
+  const banned = Boolean(auth.profile?.banned);
+  const canWrite = (): boolean => {
+    if (!requireAuth()) return false;
+    if (banned) {
+      flash("আপনার অ্যাকাউন্ট নিষিদ্ধ (banned) — পোস্ট/কমেন্ট করা যাবে না");
+      return false;
+    }
+    return true;
+  };
+  const goCreate = () => { if (canWrite()) setView({ kind: "create" }); };
   const goMyProfile = () => {
     if (!requireAuth()) return;
     if (auth.profile) openProfile(auth.profile.username);
@@ -251,12 +287,14 @@ export function App() {
     onSuccess: (r) => { invalidate(); flash(r.following ? "ফলো করা হয়েছে" : "আনফলো করা হয়েছে"); },
     onError: () => flash("ফলো করা যায়নি") });
   const vote = useMutation({ mutationFn: (questionId: number) => api.voteQuestion({ questionId }), onSuccess: invalidate, onError: () => flash("ভোট দেওয়া যায়নি") });
-  const guardedLike = (id: number) => { if (requireAuth()) like.mutate(id); };
+  const guardedLike = (id: number) => { if (canWrite()) like.mutate(id); };
   const guardedSave = (id: number) => { if (requireAuth()) save.mutate(id); };
   const guardedFollow = (u: string) => { if (requireAuth()) follow.mutate(u); };
-  const guardedVote = (id: number) => { if (requireAuth()) vote.mutate(id); };
+  const guardedVote = (id: number) => { if (canWrite()) vote.mutate(id); };
 
   const data = home.data;
+  const maintenanceBlock = Boolean(data?.maintenance) && !isAdmin
+    && view.kind !== "admin" && view.kind !== "auth";
   const filteredPosts = useMemo(() => {
     if (!data) return [];
     const q = search.trim().toLowerCase();
@@ -378,7 +416,7 @@ export function App() {
                         <Search size={18} aria-hidden /> সার্চ করুন
                       </button>
                       {isAdmin && (
-                        <button type="button" onClick={() => { setOpenMenu(null); setView({ kind: "admin" }); }}
+                        <button type="button" onClick={goAdmin}
                           className="mb-1 flex w-full items-center gap-2.5 rounded-2xl bg-amber-500/10 px-3 py-2.5 text-left font-bold text-amber-700 transition hover:bg-amber-500/15">
                           <ShieldCheck size={18} aria-hidden /> অ্যাডমিন প্যানেল
                           {data && data.pendingPosts.length > 0 && (
@@ -437,7 +475,7 @@ export function App() {
                 + নতুন পোস্ট করুন
               </button>
               {isAdmin && (
-                <button type="button" onClick={() => { setOpenMenu(null); setView({ kind: "admin" }); }}
+                <button type="button" onClick={goAdmin}
                   className="mt-2 flex w-full items-center justify-center gap-2 rounded-full bg-amber-500/15 py-2.5 font-bold text-amber-700">
                   <ShieldCheck size={18} aria-hidden /> অ্যাডমিন প্যানেল
                   {data && data.pendingPosts.length > 0 && (
@@ -484,6 +522,22 @@ export function App() {
         </p>
       )}
 
+      {data?.announcement && (
+        <p role="status" className="flex items-center justify-center gap-2 bg-violet-700 px-4 py-2 text-center text-sm font-bold text-white">
+          <Megaphone size={16} aria-hidden /> {data.announcement}
+        </p>
+      )}
+      {data?.maintenance && isAdmin && (
+        <p role="status" className="bg-rose-600 px-4 py-2 text-center text-sm font-bold text-white">
+          🔧 Maintenance mode চালু আছে — সাধারণ visitor-রা সাইট দেখতে পাচ্ছে না। /admin → সেটিংস থেকে বন্ধ করুন।
+        </p>
+      )}
+      {banned && (
+        <p role="alert" className="bg-rose-600 px-4 py-2 text-center text-sm font-bold text-white">
+          🚫 আপনার অ্যাকাউন্ট নিষিদ্ধ (banned) করা হয়েছে — পোস্ট, কমেন্ট বা প্রশ্ন করা যাবে না।
+        </p>
+      )}
+
       {notice && (
         <p role="status" className="rise fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-slate-900/95 px-4 py-2.5 text-sm font-semibold text-white shadow-2xl lg:bottom-8">
           <CheckCheck size={17} className="text-emerald-400" aria-hidden />{notice}
@@ -505,24 +559,39 @@ export function App() {
         </div>
       )}
 
-      {data && view.kind === "home" && (
+      {maintenanceBlock && (
+        <main className="mx-auto max-w-xl px-4 py-20 text-center">
+          <p className="text-6xl" aria-hidden>🔧</p>
+          <h1 className="mt-4 text-2xl font-bold">সাইটে রক্ষণাবেক্ষণ চলছে</h1>
+          <p className="mt-2 text-[var(--dim)]">
+            Dalim BD-তে এখন কিছু কাজ চলছে। কিছুক্ষণ পরে আবার আসুন, ধন্যবাদ!
+          </p>
+          {!loggedIn && (
+            <button type="button" onClick={openAuth}
+              className="mt-6 rounded-full bg-violet-700 px-6 py-2.5 font-bold text-white">
+              অ্যাডমিন লগইন
+            </button>
+          )}
+        </main>
+      )}
+      {data && !maintenanceBlock && view.kind === "home" && (
         <HomeView data={data} posts={filteredPosts} category={category} search={search} onSearch={setSearch}
           onCategory={goCategory} onPost={openPost} onProfile={openProfile}
           onLike={guardedLike} onCommunity={() => setView({ kind: "community" })}
           onStory={setStory} onCreate={goCreate}
           onVote={guardedVote} onSave={guardedSave} onMembers={() => setView({ kind: "members" })} flash={flash} invalidate={invalidate} />
       )}
-      {data && view.kind === "post" && (
+      {data && !maintenanceBlock && view.kind === "post" && (
         <PostView id={view.id} allPosts={data.posts} onPost={openPost} onProfile={openProfile}
           onLike={guardedLike} onSave={guardedSave}
           onFollow={guardedFollow} onHome={() => goCategory(null)}
           flash={flash} invalidate={invalidate} />
       )}
-      {data && view.kind === "community" && (
+      {data && !maintenanceBlock && view.kind === "community" && (
         <CommunityView questions={data.questions} onProfile={openProfile}
           onVote={guardedVote} flash={flash} invalidate={invalidate} />
       )}
-      {data && view.kind === "categories" && (
+      {data && !maintenanceBlock && view.kind === "categories" && (
         <main className="mx-auto max-w-6xl px-4 py-6 pb-28">
           <h1 className="mb-4 text-2xl font-bold">সব ক্যাটাগরি</h1>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -540,11 +609,11 @@ export function App() {
           </div>
         </main>
       )}
-      {data && view.kind === "profile" && (
+      {data && !maintenanceBlock && view.kind === "profile" && (
         <ProfileView username={view.username} data={data} onPost={openPost} onSearch={goSearch}
           onLike={guardedLike} onFollow={guardedFollow} flash={flash} invalidate={invalidate} />
       )}
-      {data && view.kind === "create" && (
+      {data && !maintenanceBlock && view.kind === "create" && (
         <CreatePost categories={data.categories.map((c) => c.name)}
           onDone={(id, status) => {
             invalidate();
@@ -554,25 +623,55 @@ export function App() {
             openPost(id);
           }} />
       )}
-      {data && view.kind === "admin" && (
-        isAdmin
-          ? <AdminView data={data} onPost={openPost} onProfile={openProfile} flash={flash} invalidate={invalidate} />
-          : <p className="px-4 py-16 text-center text-[var(--dim)]">এই পেজ শুধু অ্যাডমিনের জন্য।</p>
+      {view.kind === "admin" && (
+        auth.loading && !demoMode
+          ? <p className="px-4 py-16 text-center text-[var(--dim)]">লোড হচ্ছে…</p>
+          : isAdmin && data
+            ? <AdminView data={data} onPost={openPost} onProfile={openProfile} flash={flash}
+                invalidate={invalidate} onExit={() => goCategory(null)} />
+            : !loggedIn
+              ? (
+                <main className="mx-auto max-w-xl px-4 py-20 text-center">
+                  <ShieldCheck size={52} className="mx-auto text-amber-600" aria-hidden />
+                  <h1 className="mt-3 text-2xl font-bold">অ্যাডমিন প্যানেল</h1>
+                  <p className="mt-2 text-[var(--dim)]">এই পেজে ঢুকতে অ্যাডমিন অ্যাকাউন্ট দিয়ে লগইন করুন।</p>
+                  <button type="button" onClick={openAuth}
+                    className="mt-6 rounded-full bg-violet-700 px-6 py-2.5 font-bold text-white">
+                    লগইন করুন
+                  </button>
+                </main>
+              )
+              : (
+                <main className="mx-auto max-w-xl px-4 py-20 text-center">
+                  <Ban size={52} className="mx-auto text-rose-600" aria-hidden />
+                  <h1 className="mt-3 text-2xl font-bold">অ্যাক্সেস নেই</h1>
+                  <p className="mt-2 text-[var(--dim)]">
+                    আপনি লগইন করা আছেন, কিন্তু আপনার অ্যাকাউন্ট অ্যাডমিন নয় —
+                    এই প্যানেল শুধু অ্যাডমিনের জন্য।
+                  </p>
+                  <button type="button" onClick={() => goCategory(null)}
+                    className="mt-6 rounded-full bg-violet-700 px-6 py-2.5 font-bold text-white">
+                    হোমে ফিরুন
+                  </button>
+                </main>
+              )
       )}
 
-      {data && view.kind === "members" && (
+      {data && !maintenanceBlock && view.kind === "members" && (
         <MembersView data={data} onProfile={openProfile} onFollow={guardedFollow} />
       )}
-      {data && view.kind === "saved" && (
+      {data && !maintenanceBlock && view.kind === "saved" && (
         <SavedView data={data} onPost={openPost} onProfile={openProfile}
           onLike={guardedLike} onHome={() => goCategory(null)} />
       )}
       {view.kind === "auth" && (
         <AuthView flash={flash} invalidate={invalidate}
-          onDone={() => setView({ kind: "home" })}
+          onDone={() => setView(
+            window.location.pathname.replace(/\/+$/, "") === "/admin"
+              ? { kind: "admin" } : { kind: "home" })}
           onProfile={(u) => openProfile(u)} />
       )}
-      {data && view.kind === "notifications" && (
+      {data && !maintenanceBlock && view.kind === "notifications" && (
         <NotificationsView data={data} onPost={openPost} flash={flash} invalidate={invalidate} />
       )}
       {story && (
@@ -2219,25 +2318,76 @@ function ProfileView(props: {
   );
 }
 
-function AdminView({ data, onPost, onProfile, flash, invalidate }: {
+function AdminView({ data, onPost, onProfile, flash, invalidate, onExit }: {
   data: HomeData; onPost: (id: number) => void; onProfile: (u: string) => void;
-  flash: (m: string) => void; invalidate: () => void;
+  flash: (m: string) => void; invalidate: () => void; onExit: () => void;
 }) {
-  const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const { auth } = useAuth();
+  type Tab = "dashboard" | "posts" | "members" | "comments" | "qa" | "stories" | "settings";
+  const [tab, setTab] = useState<Tab>("dashboard");
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [postFilter, setPostFilter] = useState<"all" | Post["status"]>("all");
+  const [postSearch, setPostSearch] = useState("");
+  const [memberSearch, setMemberSearch] = useState("");
+  const [announcement, setAnnouncement] = useState<string | null>(null);
+  const [maintenance, setMaintenance] = useState<boolean | null>(null);
+
+  const admin = useQuery({ queryKey: ["admin"], queryFn: () => api.getAdminData({}) });
+  const ad = admin.data;
+  const done = (msg: string) => { setConfirmKey(null); flash(msg); invalidate(); };
+  const fail = (e: unknown) => flash(e instanceof Error ? e.message : "কাজটি করা যায়নি, আবার চেষ্টা করুন");
+
   const moderate = useMutation({
     mutationFn: (args: { id: number; action: "approve" | "reject" | "hide" | "unhide" | "delete" }) =>
       api.moderatePost(args),
-    onSuccess: (_r, args) => {
-      setConfirmDelete(null);
-      flash(args.action === "approve" ? "পোস্ট অনুমোদিত হয়েছে — এখন সবার জন্য live"
-        : args.action === "reject" ? "পোস্ট বাতিল করা হয়েছে"
-        : args.action === "hide" ? "পোস্ট লুকানো হয়েছে"
-        : args.action === "unhide" ? "পোস্ট আবার দেখানো হচ্ছে" : "পোস্ট ডিলিট হয়েছে");
-      invalidate();
-    },
-    onError: () => flash("কাজটি করা যায়নি, আবার চেষ্টা করুন"),
+    onSuccess: (_r, args) => done(
+      args.action === "approve" ? "পোস্ট অনুমোদিত হয়েছে — এখন সবার জন্য live"
+      : args.action === "reject" ? "পোস্ট বাতিল করা হয়েছে"
+      : args.action === "hide" ? "পোস্ট লুকানো হয়েছে"
+      : args.action === "unhide" ? "পোস্ট আবার দেখানো হচ্ছে" : "পোস্ট ডিলিট হয়েছে"),
+    onError: fail,
   });
-  const row = (post: Post, actions: ReactNode) => (
+  const updateMember = useMutation({
+    mutationFn: (args: { id: number; role?: string; pointsDelta?: number; banned?: boolean }) =>
+      api.adminUpdateMember(args),
+    onSuccess: (_r, args) => done(
+      args.banned === true ? "সদস্যকে ban করা হয়েছে"
+      : args.banned === false ? "Ban তুলে নেওয়া হয়েছে"
+      : args.role ? `Role বদলে "${args.role}" করা হয়েছে` : "পয়েন্ট আপডেট হয়েছে"),
+    onError: fail,
+  });
+  const adminDelete = useMutation({
+    mutationFn: (args: { kind: "comment" | "question" | "answer" | "story"; id: number }) =>
+      api.adminDelete(args),
+    onSuccess: () => done("ডিলিট হয়েছে"),
+    onError: fail,
+  });
+  const setFeatured = useMutation({
+    mutationFn: (args: { id: number; featured: boolean }) => api.adminSetFeatured(args),
+    onSuccess: (_r, args) => done(args.featured ? "পোস্ট পিন করা হয়েছে — হোমে আগে দেখাবে" : "পিন সরানো হয়েছে"),
+    onError: fail,
+  });
+  const saveSettings = useMutation({
+    mutationFn: (args: { announcement: string; maintenance: boolean }) => api.adminSaveSettings(args),
+    onSuccess: () => done("সেটিংস সেভ হয়েছে"),
+    onError: fail,
+  });
+  const busy = moderate.isPending || updateMember.isPending || adminDelete.isPending
+    || setFeatured.isPending || saveSettings.isPending;
+
+  const btn = "flex items-center gap-1 rounded-full px-3.5 py-1.5 text-sm font-bold disabled:opacity-60";
+  const confirmBtn = (key: string, label: string, run: () => void) => confirmKey === key ? (<>
+    <button type="button" disabled={busy} onClick={run} className={`${btn} bg-rose-600 text-white`}>
+      নিশ্চিত {label}
+    </button>
+    <button type="button" onClick={() => setConfirmKey(null)} className={`${btn} bg-[var(--surface2)]`}>না</button>
+  </>) : (
+    <button type="button" onClick={() => setConfirmKey(key)} className={`${btn} bg-rose-500/10 text-rose-600`}>
+      <Trash2 size={15} aria-hidden /> {label}
+    </button>
+  );
+
+  const postRow = (post: Post) => (
     <article key={post.id} className="card-shadow rise flex gap-3 overflow-hidden rounded-3xl bg-[var(--surface)] p-3 sm:gap-4 sm:p-4">
       <button type="button" aria-label={post.title} onClick={() => onPost(post.id)}
         className="relative w-24 shrink-0 overflow-hidden rounded-2xl sm:w-40">
@@ -2247,105 +2397,328 @@ function AdminView({ data, onPost, onProfile, flash, invalidate }: {
       </button>
       <div className="min-w-0 flex-1 py-0.5">
         <button type="button" onClick={() => onPost(post.id)} className="text-left">
-          <h3 className="line-clamp-2 text-[16px] font-bold leading-snug sm:text-lg">{post.title}</h3>
+          <h3 className="line-clamp-2 text-[16px] font-bold leading-snug sm:text-lg">
+            {post.featured ? "📌 " : ""}{post.title}
+          </h3>
         </button>
-        <p className="mt-1 line-clamp-2 text-sm text-[var(--dim)]">{post.excerpt || post.body}</p>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--dim)]">
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--dim)]">
           <button type="button" onClick={() => onProfile(post.author.username)}
             className="flex items-center gap-1.5 font-medium text-[var(--text)]">
             <Avatar member={post.author} size={22} />{post.author.name}
           </button>
           <span>{timeAgo(post.createdAt)}</span>
           <StatusBadge status={post.status} />
+          <span>👁 {bn(post.views)} · ❤️ {bn(post.likes)} · 💬 {bn(post.commentCount)}</span>
         </div>
-        <div className="mt-3 flex flex-wrap gap-2">{actions}</div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {post.status === "pending" && (<>
+            <button type="button" disabled={busy} onClick={() => moderate.mutate({ id: post.id, action: "approve" })}
+              className={`${btn} bg-emerald-600 text-white`}><Check size={15} aria-hidden /> অনুমোদন</button>
+            <button type="button" disabled={busy} onClick={() => moderate.mutate({ id: post.id, action: "reject" })}
+              className={`${btn} bg-rose-600 text-white`}><X size={15} aria-hidden /> বাতিল</button>
+          </>)}
+          {post.status === "approved" && (
+            <button type="button" disabled={busy} onClick={() => moderate.mutate({ id: post.id, action: "hide" })}
+              className={`${btn} bg-amber-500/15 text-amber-700`}><EyeOff size={15} aria-hidden /> লুকান</button>
+          )}
+          {(post.status === "hidden" || post.status === "rejected") && (
+            <button type="button" disabled={busy} onClick={() => moderate.mutate({ id: post.id, action: "approve" })}
+              className={`${btn} bg-emerald-600 text-white`}><Eye size={15} aria-hidden /> live করুন</button>
+          )}
+          <button type="button" disabled={busy}
+            onClick={() => setFeatured.mutate({ id: post.id, featured: !post.featured })}
+            className={`${btn} ${post.featured ? "bg-amber-400 text-amber-950" : "bg-[var(--surface2)]"}`}>
+            <Pin size={15} aria-hidden /> {post.featured ? "পিন সরান" : "পিন করুন"}
+          </button>
+          {confirmBtn(`post-${post.id}`, "ডিলিট", () => moderate.mutate({ id: post.id, action: "delete" }))}
+        </div>
       </div>
     </article>
   );
-  const btn = "flex items-center gap-1 rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60";
-  const deleteBtn = (post: Post) => confirmDelete === post.id ? (<>
-    <button type="button" disabled={moderate.isPending}
-      onClick={() => moderate.mutate({ id: post.id, action: "delete" })}
-      className={`${btn} bg-rose-600 text-white`}>নিশ্চিত ডিলিট করুন</button>
-    <button type="button" onClick={() => setConfirmDelete(null)}
-      className={`${btn} bg-[var(--surface2)]`}>না</button>
-  </>) : (
-    <button type="button" onClick={() => setConfirmDelete(post.id)}
-      className={`${btn} bg-rose-500/10 text-rose-600`}>
-      <Trash2 size={15} aria-hidden /> ডিলিট
-    </button>
+
+  const tabs: Array<{ id: Tab; label: string; icon: LucideIcon; badge?: number }> = [
+    { id: "dashboard", label: "ড্যাশবোর্ড", icon: LayoutDashboard },
+    { id: "posts", label: "পোস্ট", icon: FileText, badge: ad?.counts.postsPending ?? data.pendingPosts.length },
+    { id: "members", label: "সদস্য", icon: Users },
+    { id: "comments", label: "কমেন্ট", icon: MessageCircle },
+    { id: "qa", label: "Q&A", icon: HelpCircle },
+    { id: "stories", label: "স্টোরি", icon: Sparkles },
+    { id: "settings", label: "সেটিংস", icon: Megaphone },
+  ];
+
+  const statCard = (label: string, value: number, emoji: string) => (
+    <div className="rounded-3xl bg-[var(--surface)] p-4 shadow-sm">
+      <p className="text-2xl" aria-hidden>{emoji}</p>
+      <p className="mt-1 text-2xl font-extrabold">{bn(value)}</p>
+      <p className="text-sm text-[var(--dim)]">{label}</p>
+    </div>
   );
+  const empty = (text: string) => (
+    <p className="rounded-2xl bg-[var(--surface)] p-8 text-center text-[var(--dim)] shadow-sm">{text}</p>
+  );
+  const listRow = (key: string, title: string, meta: string, body: string, del: () => void) => (
+    <article key={key} className="card-shadow rise rounded-3xl bg-[var(--surface)] p-4">
+      <h3 className="line-clamp-2 font-bold leading-snug">{title}</h3>
+      <p className="mt-0.5 text-[13px] text-[var(--dim)]">{meta}</p>
+      {body && <p className="mt-1.5 line-clamp-3 text-sm text-[var(--dim)]">{body}</p>}
+      <div className="mt-3 flex flex-wrap gap-2">{confirmBtn(key, "ডিলিট", del)}</div>
+    </article>
+  );
+
+  const filteredPosts = (ad?.posts ?? []).filter((p) =>
+    (postFilter === "all" || p.status === postFilter)
+    && (!postSearch.trim()
+      || p.title.toLowerCase().includes(postSearch.trim().toLowerCase())
+      || p.author.name.toLowerCase().includes(postSearch.trim().toLowerCase())));
+  const filteredMembers = (ad?.members ?? []).filter((m) =>
+    !memberSearch.trim()
+    || m.name.toLowerCase().includes(memberSearch.trim().toLowerCase())
+    || m.username.toLowerCase().includes(memberSearch.trim().toLowerCase()));
+  const settingsAnnouncement = announcement ?? ad?.settings.announcement ?? "";
+  const settingsMaintenance = maintenance ?? ad?.settings.maintenance ?? false;
+
   return (
-    <main className="mx-auto max-w-4xl px-4 py-6 pb-16">
-      <h1 className="flex items-center gap-2 text-2xl font-bold">
-        <ShieldCheck size={28} className="text-amber-600" aria-hidden /> অ্যাডমিন প্যানেল
-      </h1>
+    <main className="mx-auto max-w-6xl px-3 py-6 pb-16 sm:px-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="flex items-center gap-2 text-2xl font-bold">
+          <ShieldCheck size={28} className="text-amber-600" aria-hidden /> অ্যাডমিন প্যানেল
+        </h1>
+        <span className="rounded-full bg-violet-700/10 px-3 py-1 text-sm font-bold text-[var(--accent)]">/admin</span>
+        <button type="button" onClick={onExit}
+          className="ml-auto flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold shadow-sm">
+          <Home size={16} aria-hidden /> সাইটে ফিরুন
+        </button>
+      </div>
       <p className="mt-1 text-[var(--dim)]">
-        সদস্যদের নতুন পোস্ট এখানে অনুমোদনের অপেক্ষায় থাকে। অনুমোদন করলে সবার জন্য live হবে,
-        বাতিল করলে প্রকাশিত হবে না। Q&amp;A প্রশ্নে অনুমোদন লাগে না — সরাসরি live হয়।
-        {demoMode ? " (🧪 ডেমো মোড)" : ""}
+        পুরো সাইট এখান থেকেই control করুন — Supabase-এ ঢোকার দরকার নেই।
+        {demoMode ? " (🧪 ডেমো মোড — ডেটা শুধু এই ব্রাউজারে)" : ""}
       </p>
 
-      <h2 className="mb-3 mt-7 text-xl font-bold">
-        ⏳ অনুমোদনের অপেক্ষায় ({bn(data.pendingPosts.length)})
-      </h2>
-      {data.pendingPosts.length === 0 ? (
-        <p className="rounded-2xl bg-[var(--surface)] p-8 text-center text-[var(--dim)] shadow-sm">
-          এখন কোনো পোস্ট অনুমোদনের অপেক্ষায় নেই। 🎉
-        </p>
-      ) : (
-        <div className="space-y-3">
-          {data.pendingPosts.map((post) => row(post, (<>
-            <button type="button" disabled={moderate.isPending}
-              onClick={() => moderate.mutate({ id: post.id, action: "approve" })}
-              className={`${btn} bg-emerald-600 text-white`}>
-              <Check size={15} aria-hidden /> অনুমোদন করুন
-            </button>
-            <button type="button" disabled={moderate.isPending}
-              onClick={() => moderate.mutate({ id: post.id, action: "reject" })}
-              className={`${btn} bg-rose-600 text-white`}>
-              <X size={15} aria-hidden /> বাতিল করুন
-            </button>
-            <button type="button" onClick={() => onPost(post.id)}
-              className={`${btn} bg-[var(--surface2)]`}>
-              <Eye size={15} aria-hidden /> পুরোটা পড়ুন
-            </button>
-          </>)))}
+      <nav aria-label="অ্যাডমিন মেনু" className="mt-5 flex gap-2 overflow-x-auto pb-1">
+        {tabs.map(({ id, label, icon: Icon, badge }) => (
+          <button key={id} type="button" onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined}
+            className={`relative flex shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-sm font-bold transition ${
+              tab === id ? "bg-violet-700 text-white shadow-md shadow-violet-700/30"
+                : "bg-[var(--surface)] shadow-sm hover:bg-[var(--surface2)]"}`}>
+            <Icon size={16} aria-hidden /> {label}
+            {badge ? (
+              <span className="rounded-full bg-rose-600 px-1.5 text-[11px] font-bold text-white">{bn(badge)}</span>
+            ) : null}
+          </button>
+        ))}
+      </nav>
+
+      {admin.isPending && <div className="skeleton mt-6 h-64 rounded-3xl" aria-label="লোড হচ্ছে" />}
+      {admin.error && (
+        <div className="mt-6 rounded-3xl bg-[var(--surface)] p-8 text-center shadow-sm">
+          <p className="mb-3">অ্যাডমিন ডেটা লোড করা যায়নি। Supabase-এ
+            <b> admin-panel-update.sql</b> রান করা হয়েছে কিনা দেখুন।</p>
+          <button type="button" onClick={() => void admin.refetch()}
+            className="rounded-full bg-violet-700 px-5 py-2 font-semibold text-white">আবার চেষ্টা করুন</button>
         </div>
       )}
 
-      {data.hiddenPosts.length > 0 && (<>
-        <h2 className="mb-3 mt-8 text-xl font-bold">🙈 লুকানো পোস্ট ({bn(data.hiddenPosts.length)})</h2>
-        <div className="space-y-3">
-          {data.hiddenPosts.map((post) => row(post, (<>
-            <button type="button" disabled={moderate.isPending}
-              onClick={() => moderate.mutate({ id: post.id, action: "unhide" })}
-              className={`${btn} bg-emerald-600 text-white`}>
-              <Eye size={15} aria-hidden /> আবার দেখান
+      {ad && tab === "dashboard" && (<>
+        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {statCard("মোট সদস্য", ad.counts.members, "👥")}
+          {statCard("live পোস্ট", ad.counts.postsApproved, "✅")}
+          {statCard("অনুমোদনের অপেক্ষায়", ad.counts.postsPending, "⏳")}
+          {statCard("লুকানো পোস্ট", ad.counts.postsHidden, "🙈")}
+          {statCard("বাতিল পোস্ট", ad.counts.postsRejected, "❌")}
+          {statCard("কমেন্ট", ad.counts.comments, "💬")}
+          {statCard("প্রশ্ন", ad.counts.questions, "❓")}
+          {statCard("উত্তর", ad.counts.answers, "💡")}
+          {statCard("স্টোরি", ad.counts.stories, "✨")}
+          {statCard("ban করা সদস্য", ad.counts.banned, "🚫")}
+        </div>
+        <h2 className="mb-3 mt-8 text-xl font-bold">⏳ সাম্প্রতিক pending পোস্ট</h2>
+        {ad.posts.filter((p) => p.status === "pending").length === 0
+          ? empty("এখন কোনো পোস্ট অনুমোদনের অপেক্ষায় নেই। 🎉")
+          : <div className="space-y-3">
+              {ad.posts.filter((p) => p.status === "pending").slice(0, 5).map(postRow)}
+            </div>}
+        <h2 className="mb-3 mt-8 text-xl font-bold">🆕 নতুন সদস্য</h2>
+        <div className="space-y-2">
+          {ad.members.slice(0, 5).map((m) => (
+            <button key={m.id} type="button" onClick={() => onProfile(m.username)}
+              className="flex w-full items-center gap-3 rounded-2xl bg-[var(--surface)] p-3 text-left shadow-sm">
+              <Avatar member={m as Member} size={36} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-bold">{m.name}{m.banned ? " 🚫" : ""}</span>
+                <span className="block truncate text-sm text-[var(--dim)]">@{m.username} · {m.role}</span>
+              </span>
+              <span className="text-sm font-bold text-[var(--accent)]">{bn(m.points)} পয়েন্ট</span>
             </button>
-            {deleteBtn(post)}
-          </>)))}
+          ))}
         </div>
       </>)}
 
-      {data.rejectedPosts.length > 0 && (<>
-        <h2 className="mb-3 mt-8 text-xl font-bold">❌ বাতিল করা পোস্ট ({bn(data.rejectedPosts.length)})</h2>
-        <div className="space-y-3">
-          {data.rejectedPosts.map((post) => row(post, (<>
-            <button type="button" disabled={moderate.isPending}
-              onClick={() => moderate.mutate({ id: post.id, action: "approve" })}
-              className={`${btn} bg-emerald-600 text-white`}>
-              <Check size={15} aria-hidden /> অনুমোদন করুন
+      {ad && tab === "posts" && (<>
+        <div className="mt-6 flex flex-wrap items-center gap-2">
+          {([["all", "সব"], ["pending", "⏳ অপেক্ষায়"], ["approved", "✅ live"],
+             ["hidden", "🙈 লুকানো"], ["rejected", "❌ বাতিল"]] as const).map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setPostFilter(id)}
+              className={`rounded-full px-4 py-1.5 text-sm font-bold ${
+                postFilter === id ? "bg-violet-700 text-white" : "bg-[var(--surface)] shadow-sm"}`}>
+              {label}
             </button>
-            {deleteBtn(post)}
-          </>)))}
+          ))}
+          <input value={postSearch} onChange={(e) => setPostSearch(e.target.value)}
+            placeholder="পোস্ট বা লেখক খুঁজুন…" aria-label="পোস্ট খুঁজুন"
+            className="min-w-[180px] flex-1 rounded-full bg-[var(--surface)] px-4 py-2 shadow-sm outline-none ring-violet-500 focus:ring-2" />
+        </div>
+        <div className="mt-4 space-y-3">
+          {filteredPosts.length === 0 ? empty("এই filter-এ কোনো পোস্ট নেই।")
+            : filteredPosts.map(postRow)}
         </div>
       </>)}
 
-      <p className="mt-8 rounded-2xl bg-[var(--surface)] p-4 text-sm text-[var(--dim)] shadow-sm">
-        💡 যেকোনো live পোস্ট লুকাতে বা ডিলিট করতে পোস্টটি খুলুন — উপরে
-        “অ্যাডমিন কন্ট্রোল” অংশে <b>পোস্ট লুকান</b> আর <b>ডিলিট করুন</b> বাটন পাবেন।
-      </p>
+      {ad && tab === "members" && (<>
+        <input value={memberSearch} onChange={(e) => setMemberSearch(e.target.value)}
+          placeholder="সদস্যের নাম বা username খুঁজুন…" aria-label="সদস্য খুঁজুন"
+          className="mt-6 w-full rounded-full bg-[var(--surface)] px-4 py-2.5 shadow-sm outline-none ring-violet-500 focus:ring-2" />
+        <div className="mt-4 space-y-3">
+          {filteredMembers.length === 0 ? empty("কোনো সদস্য পাওয়া যায়নি।")
+            : filteredMembers.map((m) => {
+              const isSelf = auth.profile?.id === m.id;
+              return (
+                <article key={m.id} className="card-shadow rise rounded-3xl bg-[var(--surface)] p-4">
+                  <div className="flex items-center gap-3">
+                    <button type="button" onClick={() => onProfile(m.username)} aria-label={m.name}>
+                      <Avatar member={m as Member} size={44} />
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-bold">
+                        {m.name}{isSelf ? " (আপনি)" : ""}{m.banned ? " 🚫 ban" : ""}
+                      </p>
+                      <p className="truncate text-sm text-[var(--dim)]">
+                        @{m.username} · {m.role} · {bn(m.points)} পয়েন্ট · {bn(m.postCount)} পোস্ট
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {m.role === "অ্যাডমিন" ? (
+                      <button type="button" disabled={busy || isSelf}
+                        title={isSelf ? "নিজের অ্যাডমিন ক্ষমতা সরানো যাবে না" : undefined}
+                        onClick={() => updateMember.mutate({ id: m.id, role: "সদস্য" })}
+                        className={`${btn} bg-[var(--surface2)]`}>
+                        <ShieldCheck size={15} aria-hidden /> অ্যাডমিন সরান
+                      </button>
+                    ) : (
+                      <button type="button" disabled={busy}
+                        onClick={() => updateMember.mutate({ id: m.id, role: "অ্যাডমিন" })}
+                        className={`${btn} bg-violet-700 text-white`}>
+                        <ShieldCheck size={15} aria-hidden /> অ্যাডমিন করুন
+                      </button>
+                    )}
+                    <button type="button" disabled={busy}
+                      onClick={() => updateMember.mutate({ id: m.id, pointsDelta: 50 })}
+                      className={`${btn} bg-emerald-500/10 text-emerald-700`}>+৫০ পয়েন্ট</button>
+                    <button type="button" disabled={busy}
+                      onClick={() => updateMember.mutate({ id: m.id, pointsDelta: -50 })}
+                      className={`${btn} bg-amber-500/10 text-amber-700`}>−৫০ পয়েন্ট</button>
+                    {m.banned ? (
+                      <button type="button" disabled={busy}
+                        onClick={() => updateMember.mutate({ id: m.id, banned: false })}
+                        className={`${btn} bg-emerald-600 text-white`}>
+                        <Check size={15} aria-hidden /> ban তুলুন
+                      </button>
+                    ) : (
+                      <button type="button" disabled={busy || isSelf}
+                        title={isSelf ? "নিজেকে ban করা যাবে না" : undefined}
+                        onClick={() => updateMember.mutate({ id: m.id, banned: true })}
+                        className={`${btn} bg-rose-500/10 text-rose-600`}>
+                        <Ban size={15} aria-hidden /> ban করুন
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+        </div>
+      </>)}
+
+      {ad && tab === "comments" && (
+        <div className="mt-6 space-y-3">
+          {ad.comments.length === 0 ? empty("কোনো কমেন্ট নেই।")
+            : ad.comments.map((c) => listRow(
+              `comment-${c.id}`, c.body,
+              `${c.authorName} · ${timeAgo(c.createdAt)} · পোস্ট: ${c.postTitle}`, "",
+              () => adminDelete.mutate({ kind: "comment", id: c.id })))}
+        </div>
+      )}
+
+      {ad && tab === "qa" && (<>
+        <h2 className="mb-3 mt-6 text-xl font-bold">❓ প্রশ্ন ({bn(ad.questions.length)})</h2>
+        <div className="space-y-3">
+          {ad.questions.length === 0 ? empty("কোনো প্রশ্ন নেই।")
+            : ad.questions.map((q) => listRow(
+              `question-${q.id}`, q.title,
+              `${q.authorName} · ${q.category} · ${bn(q.answerCount)} উত্তর · ${timeAgo(q.createdAt)}`, "",
+              () => adminDelete.mutate({ kind: "question", id: q.id })))}
+        </div>
+        <h2 className="mb-3 mt-8 text-xl font-bold">💡 উত্তর ({bn(ad.answers.length)})</h2>
+        <div className="space-y-3">
+          {ad.answers.length === 0 ? empty("কোনো উত্তর নেই।")
+            : ad.answers.map((a) => listRow(
+              `answer-${a.id}`, a.body,
+              `${a.authorName} · ${timeAgo(a.createdAt)} · প্রশ্ন: ${a.questionTitle}`, "",
+              () => adminDelete.mutate({ kind: "answer", id: a.id })))}
+        </div>
+      </>)}
+
+      {ad && tab === "stories" && (
+        <div className="mt-6 space-y-3">
+          {ad.stories.length === 0 ? empty("কোনো স্টোরি নেই।")
+            : ad.stories.map((st) => listRow(
+              `story-${st.id}`, st.text || "(ছবির স্টোরি)",
+              `${st.authorName} · ${timeAgo(st.createdAt)}`, "",
+              () => adminDelete.mutate({ kind: "story", id: st.id })))}
+        </div>
+      )}
+
+      {ad && tab === "settings" && (
+        <div className="mt-6 space-y-4">
+          <section className="rounded-3xl bg-[var(--surface)] p-5 shadow-sm">
+            <h2 className="flex items-center gap-2 text-lg font-bold">
+              <Megaphone size={20} className="text-violet-700" aria-hidden /> ঘোষণা (announcement)
+            </h2>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              লিখলে সাইটের উপরে banner হিসেবে সবাই দেখবে। খালি রাখলে দেখাবে না।
+            </p>
+            <textarea value={settingsAnnouncement} rows={3}
+              onChange={(e) => setAnnouncement(e.target.value)}
+              placeholder="যেমন: ঈদ উপলক্ষে নতুন ক্যাটাগরি এসেছে!"
+              aria-label="ঘোষণার লেখা"
+              className="mt-3 w-full rounded-2xl bg-[var(--surface2)] px-4 py-3 outline-none ring-violet-500 focus:ring-2" />
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" disabled={busy}
+                onClick={() => saveSettings.mutate({ announcement: settingsAnnouncement, maintenance: settingsMaintenance })}
+                className={`${btn} bg-violet-700 text-white`}>ঘোষণা সেভ করুন</button>
+              <button type="button" disabled={busy}
+                onClick={() => { setAnnouncement(""); saveSettings.mutate({ announcement: "", maintenance: settingsMaintenance }); }}
+                className={`${btn} bg-[var(--surface2)]`}>ঘোষণা মুছুন</button>
+            </div>
+          </section>
+          <section className="rounded-3xl bg-[var(--surface)] p-5 shadow-sm">
+            <h2 className="text-lg font-bold">🔧 Maintenance mode</h2>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              চালু থাকলে সাধারণ visitor-রা শুধু রক্ষণাবেক্ষণের বার্তা দেখবে;
+              আপনি অ্যাডমিন হিসেবে সাইট ও এই প্যানেল ব্যবহার করতে পারবেন।
+            </p>
+            <button type="button" disabled={busy} aria-pressed={settingsMaintenance}
+              onClick={() => {
+                const next = !settingsMaintenance;
+                setMaintenance(next);
+                saveSettings.mutate({ announcement: settingsAnnouncement, maintenance: next });
+              }}
+              className={`mt-3 flex items-center gap-2 rounded-full px-5 py-2.5 font-bold disabled:opacity-60 ${
+                settingsMaintenance ? "bg-rose-600 text-white" : "bg-[var(--surface2)]"}`}>
+              {settingsMaintenance ? "🔴 Maintenance চালু — বন্ধ করুন" : "⚪ Maintenance বন্ধ — চালু করুন"}
+            </button>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
@@ -2393,8 +2766,8 @@ function CreatePost({ categories, onDone }: {
     status: isAdmin ? "approved" : "pending",
     createdAt: new Date().toISOString(),
     author: auth.profile
-      ? { ...auth.profile, userId: auth.profile.userId ?? null, postCount: 0, followers: 0, following: false }
-      : { id: 0, userId: null, isMe: true, isAdmin: true, name: myName, username: "dalim", role: "অ্যাডমিন", bio: "", color: "#6d28d9", points: 0, joinedAt: new Date().toISOString(), postCount: 0, followers: 0, following: false },
+      ? { ...auth.profile, banned: Boolean(auth.profile.banned), userId: auth.profile.userId ?? null, postCount: 0, followers: 0, following: false }
+      : { id: 0, userId: null, isMe: true, isAdmin: true, name: myName, username: "dalim", role: "অ্যাডমিন", bio: "", color: "#6d28d9", points: 0, banned: false, joinedAt: new Date().toISOString(), postCount: 0, followers: 0, following: false },
   };
   return (
     <main className="mx-auto max-w-3xl px-4 py-6 pb-16">

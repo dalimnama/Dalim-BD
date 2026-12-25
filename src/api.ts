@@ -32,7 +32,9 @@ export type ApiResponse<T, K extends keyof T> = T[K] extends (
 type Member = {
   id: number; userId?: string | null; name: string; username: string;
   role: string; bio: string; color: string; points: number; joinedAt: string;
+  banned?: boolean;
 };
+export type SiteSettings = { announcement: string; maintenance: boolean };
 export type PostStatus = "pending" | "approved" | "rejected" | "hidden";
 type Post = {
   id: number; memberId: number; userId?: string | null; category: string;
@@ -66,6 +68,7 @@ type Db = {
   likedPosts: number[]; savedPosts: number[]; votedQuestions: number[];
   likedComments: number[]; following: string[]; nextId: number;
   myMemberId: number | null;
+  settings?: SiteSettings;
 };
 
 const KEY = "dalimbd-db-v1";
@@ -369,6 +372,7 @@ function load(): Db {
       cache = JSON.parse(raw) as Db;
       if (cache.myMemberId === undefined) cache.myMemberId = 1; // older demo data
       cache.posts.forEach((p) => { if (!p.status) p.status = "approved"; });
+      if (!cache.settings) cache.settings = { announcement: "", maintenance: false };
       return cache;
     }
   } catch { /* fall through to seed */ }
@@ -386,6 +390,7 @@ const me = (db: Db) => db.members.find((m) => m.username === "dalim") ?? db.memb
 function memberOut(db: Db, m: Member) {
   return {
     ...m,
+    banned: Boolean(m.banned),
     userId: m.userId ?? null,
     isMe: db.myMemberId !== null && m.id === db.myMemberId,
     isAdmin: isAdminRole(m.role),
@@ -410,6 +415,23 @@ function postOut(db: Db, p: Post) {
     createdAt: p.createdAt, author: memberOut(db, author),
   };
 }
+type PostOut = ReturnType<typeof postOut>;
+export type AdminData = {
+  counts: {
+    members: number; postsApproved: number; postsPending: number;
+    postsHidden: number; postsRejected: number; comments: number;
+    questions: number; answers: number; stories: number; banned: number;
+  };
+  members: Array<Member & { postCount: number; banned: boolean }>;
+  posts: PostOut[];
+  comments: Array<{ id: number; postId: number; postTitle: string; authorName: string; body: string; createdAt: string }>;
+  questions: Array<{ id: number; title: string; category: string; authorName: string; answerCount: number; createdAt: string }>;
+  answers: Array<{ id: number; questionId: number; questionTitle: string; authorName: string; body: string; createdAt: string }>;
+  stories: Array<{ id: number; text: string; gradient: string; imageUrl: string | null; authorName: string; createdAt: string }>;
+  settings: SiteSettings;
+};
+const BANNED_MSG = "আপনার অ্যাকাউন্ট নিষিদ্ধ (banned) করা হয়েছে — পোস্ট, কমেন্ট বা প্রশ্ন করা যাবে না। অ্যাডমিনের সাথে যোগাযোগ করুন।";
+
 function notify(db: Db, kind: string, title: string, body = "", postId: number | null = null) {
   db.notifications.unshift({ id: nid(db), kind, title, body, postId, isRead: false, createdAt: nowIso() });
 }
@@ -432,6 +454,7 @@ const localApi = {
     const sorted = [...db.posts].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const posts = sorted
       .filter((p) => (p.status ?? "approved") === "approved")
+      .sort((a, b) => Number(b.featured) - Number(a.featured))
       .map((p) => postOut(db, p));
     const myPosts = sorted
       .filter((p) => db.myMemberId !== null && p.memberId === db.myMemberId)
@@ -480,6 +503,8 @@ const localApi = {
       notifications: db.notifications.slice(0, 30),
       unreadCount: db.notifications.filter((n) => !n.isRead).length,
       me: memberOut(db, me(db)) as AuthProfile | null,
+      announcement: db.settings?.announcement ?? "",
+      maintenance: Boolean(db.settings?.maintenance),
     };
   },
 
@@ -682,6 +707,81 @@ const localApi = {
     save();
     return { ok: true };
   },
+  async getAdminData(_args: Record<string, never>): Promise<AdminData> {
+    const db = load();
+    const nameOf = (id: number) => db.members.find((m) => m.id === id)?.name ?? "সদস্য";
+    const byStatus = (st: PostStatus) => db.posts.filter((p) => (p.status ?? "approved") === st).length;
+    return {
+      counts: {
+        members: db.members.length, postsApproved: byStatus("approved"),
+        postsPending: byStatus("pending"), postsHidden: byStatus("hidden"),
+        postsRejected: byStatus("rejected"), comments: db.comments.length,
+        questions: db.questions.length, answers: db.answers.length,
+        stories: db.stories.length, banned: db.members.filter((m) => m.banned).length,
+      },
+      members: [...db.members].sort((a, b) => b.joinedAt.localeCompare(a.joinedAt)).map((m) => ({
+        ...m, banned: Boolean(m.banned),
+        postCount: db.posts.filter((p) => p.memberId === m.id).length,
+      })),
+      posts: [...db.posts].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((p) => postOut(db, p)),
+      comments: [...db.comments].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((c) => ({
+        id: c.id, postId: c.postId, authorName: c.authorName, body: c.body, createdAt: c.createdAt,
+        postTitle: db.posts.find((p) => p.id === c.postId)?.title ?? "(মুছে ফেলা পোস্ট)",
+      })),
+      questions: [...db.questions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((q) => ({
+        id: q.id, title: q.title, category: q.category, authorName: nameOf(q.memberId),
+        answerCount: db.answers.filter((a) => a.questionId === q.id).length, createdAt: q.createdAt,
+      })),
+      answers: [...db.answers].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((a) => ({
+        id: a.id, questionId: a.questionId, authorName: a.authorName, body: a.body, createdAt: a.createdAt,
+        questionTitle: db.questions.find((q) => q.id === a.questionId)?.title ?? "(মুছে ফেলা প্রশ্ন)",
+      })),
+      stories: [...db.stories].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((st) => ({
+        id: st.id, text: st.text, gradient: st.gradient, imageUrl: st.imageUrl,
+        authorName: nameOf(st.memberId), createdAt: st.createdAt,
+      })),
+      settings: db.settings ?? { announcement: "", maintenance: false },
+    };
+  },
+  async adminUpdateMember(args: { id: number; role?: string; pointsDelta?: number; banned?: boolean }) {
+    const db = load();
+    const m = db.members.find((x) => x.id === args.id);
+    if (!m) throw new Error("সদস্য পাওয়া যায়নি");
+    if (m.id === me(db).id && (args.banned || (args.role && args.role !== "অ্যাডমিন"))) {
+      throw new Error("নিজের অ্যাডমিন ক্ষমতা নিজে সরানো বা নিজেকে ban করা যাবে না");
+    }
+    if (args.role) m.role = args.role;
+    if (args.pointsDelta) m.points = Math.max(0, m.points + args.pointsDelta);
+    if (args.banned !== undefined) m.banned = args.banned;
+    save();
+    return { ok: true };
+  },
+  async adminDelete(args: { kind: "comment" | "question" | "answer" | "story"; id: number }) {
+    const db = load();
+    if (args.kind === "comment") db.comments = db.comments.filter((c) => c.id !== args.id);
+    if (args.kind === "question") {
+      db.questions = db.questions.filter((q) => q.id !== args.id);
+      db.answers = db.answers.filter((a) => a.questionId !== args.id);
+    }
+    if (args.kind === "answer") db.answers = db.answers.filter((a) => a.id !== args.id);
+    if (args.kind === "story") db.stories = db.stories.filter((st) => st.id !== args.id);
+    save();
+    return { ok: true };
+  },
+  async adminSetFeatured(args: { id: number; featured: boolean }) {
+    const db = load();
+    const post = db.posts.find((p) => p.id === args.id);
+    if (!post) throw new Error("পোস্ট পাওয়া যায়নি");
+    post.featured = args.featured;
+    save();
+    return { ok: true };
+  },
+  async adminSaveSettings(args: SiteSettings) {
+    const db = load();
+    db.settings = { announcement: args.announcement.trim(), maintenance: args.maintenance };
+    save();
+    return { ok: true };
+  },
 };
 
 // ---------------------------------------------------------------------
@@ -755,6 +855,7 @@ async function sbRpc(fn: string, args: Record<string, unknown>) {
 type MemberRow = {
   id: number; user_id: string | null; name: string; username: string;
   role: string; bio: string; color: string; points: number; joined_at: string;
+  banned?: boolean | null;
 };
 type PostRow = {
   id: number; member_id: number; user_id: string | null; category: string;
@@ -784,6 +885,7 @@ type LikeRow = { post_id: number; user_id: string | null };
 const toMember = (r: MemberRow): Member => ({
   id: r.id, userId: r.user_id ?? null, name: r.name, username: r.username,
   role: r.role, bio: r.bio, color: r.color, points: r.points, joinedAt: r.joined_at,
+  banned: Boolean(r.banned),
 });
 const toPost = (r: PostRow): Post => ({
   id: r.id, memberId: r.member_id, userId: r.user_id ?? null,
@@ -816,6 +918,29 @@ async function toggleUserRow(table: string, column: string, id: number): Promise
     if (!(e instanceof Error) || !e.message.includes("409")) throw e;
   }
   return true;
+}
+
+// Site settings (announcement + maintenance). If the admin-panel SQL
+// has not been run yet the table is missing — fall back to defaults
+// instead of breaking the whole site.
+async function fetchSettings(): Promise<SiteSettings> {
+  try {
+    const rows = await sbGet<Array<{ key: string; value: string }>>(
+      "site_settings?select=key,value",
+    );
+    const get = (k: string) => rows.find((r) => r.key === k)?.value ?? "";
+    return { announcement: get("announcement"), maintenance: get("maintenance") === "on" };
+  } catch {
+    return { announcement: "", maintenance: false };
+  }
+}
+async function requireAdmin(): Promise<Member> {
+  const author = await requireProfile();
+  if (!isAdminRole(author.role)) throw new Error("শুধু অ্যাডমিন এই কাজ করতে পারবেন");
+  return author;
+}
+function requireNotBanned(author: Member) {
+  if (author.banned) throw new Error(BANNED_MSG);
 }
 
 const supabaseApi = {
@@ -877,7 +1002,8 @@ const supabaseApi = {
     // gets their own posts (any status) and an admin gets the
     // moderation queues.
     const allVisible = db.posts.map((p) => postOut(db, p));
-    const posts = allVisible.filter((p) => p.status === "approved");
+    const posts = allVisible.filter((p) => p.status === "approved")
+      .sort((a, b) => Number(b.featured) - Number(a.featured));
     const admin = Boolean(auth.profile && isAdminRole(auth.profile.role));
     const byStatus = (st: PostStatus) => admin
       ? allVisible.filter((p) => p.status === st) : [];
@@ -918,6 +1044,9 @@ const supabaseApi = {
       me: (auth.profile
         ? members.find((m) => m.id === auth.profile!.id) ?? null
         : null) as AuthProfile | null,
+      ...(await fetchSettings().then((st) => ({
+        announcement: st.announcement, maintenance: st.maintenance,
+      }))),
     };
   },
 
@@ -982,7 +1111,7 @@ const supabaseApi = {
     return { saved };
   },
   async addComment(args: { postId: number; body: string }) {
-    const author = await requireProfile();
+    const author = await requireProfile(); requireNotBanned(author);
     const row = await sbInsert<CommentRow>("comments", {
       post_id: args.postId, user_id: author.userId,
       author_name: author.name, body: args.body,
@@ -995,7 +1124,7 @@ const supabaseApi = {
     title: string; category: string; body: string;
     thumbText?: string; gradient?: string; image?: ImageIn;
   }) {
-    const author = await requireProfile();
+    const author = await requireProfile(); requireNotBanned(author);
     const row = await sbInsert<PostRow>("posts", {
       member_id: author.id, user_id: author.userId,
       category: args.category, title: args.title,
@@ -1015,7 +1144,7 @@ const supabaseApi = {
     return { id: row.id, status };
   },
   async askQuestion(args: { title: string; category?: string }) {
-    const author = await requireProfile();
+    const author = await requireProfile(); requireNotBanned(author);
     const row = await sbInsert<QuestionRow>("questions", {
       member_id: author.id, user_id: author.userId, title: args.title,
       category: args.category ?? "General Discussion",
@@ -1039,7 +1168,7 @@ const supabaseApi = {
     };
   },
   async addAnswer(args: { questionId: number; body: string }) {
-    const author = await requireProfile();
+    const author = await requireProfile(); requireNotBanned(author);
     const row = await sbInsert<AnswerRow>("answers", {
       question_id: args.questionId, user_id: author.userId,
       author_name: author.name, body: args.body,
@@ -1051,7 +1180,7 @@ const supabaseApi = {
     return { voted: await toggleUserRow("question_votes", "question_id", args.questionId) };
   },
   async addStory(args: { text?: string; gradient?: string; image?: ImageIn }) {
-    const author = await requireProfile();
+    const author = await requireProfile(); requireNotBanned(author);
     const row = await sbInsert<StoryRow>("stories", {
       member_id: author.id, user_id: author.userId, text: args.text ?? "",
       gradient: args.gradient ?? "violet", image_url: imageUrl(args.image),
@@ -1134,8 +1263,7 @@ const supabaseApi = {
   // Admin moderation: approve/reject/hide/unhide/delete any post.
   // RLS + the guard trigger allow status changes only for admins.
   async moderatePost(args: { id: number; action: "approve" | "reject" | "hide" | "unhide" | "delete" }) {
-    const author = await requireProfile();
-    if (!isAdminRole(author.role)) throw new Error("শুধু অ্যাডমিন এই কাজ করতে পারবেন");
+    await requireAdmin();
     if (args.action === "delete") {
       const rows = await sb<PostRow[]>(`posts?id=eq.${args.id}`, {
         method: "DELETE", headers: { Prefer: "return=representation" },
@@ -1185,6 +1313,128 @@ const supabaseApi = {
       { method: "DELETE", headers: { Prefer: "return=representation" } },
     );
     if (!rows[0]) throw new Error("শুধু নিজের কমেন্ট ডিলিট করা যাবে");
+    return { ok: true };
+  },
+  async getAdminData(_args: Record<string, never>): Promise<AdminData> {
+    await requireAdmin();
+    const [memberRows, postRows, commentRows, questionRows, answerRows, storyRows, settings] =
+      await Promise.all([
+        sbGet<MemberRow[]>("members?select=*&order=joined_at.desc"),
+        sbGet<PostRow[]>("posts?select=*&order=created_at.desc"),
+        sbGet<CommentRow[]>("comments?select=*&order=created_at.desc&limit=500"),
+        sbGet<QuestionRow[]>("questions?select=*&order=created_at.desc"),
+        sbGet<AnswerRow[]>("answers?select=*&order=created_at.desc&limit=500"),
+        sbGet<StoryRow[]>("stories?select=*&order=created_at.desc&limit=200"),
+        fetchSettings(),
+      ]);
+    const members = memberRows.map(toMember);
+    const nameOf = (id: number) => members.find((m) => m.id === id)?.name ?? "সদস্য";
+    const db: Db = {
+      members, posts: postRows.map(toPost), comments: commentRows.map(toComment),
+      questions: [], answers: [], stories: [], notifications: [],
+      likedPosts: [], savedPosts: [], votedQuestions: [], likedComments: [],
+      following: [], nextId: 0, myMemberId: null,
+    };
+    const byStatus = (st: PostStatus) =>
+      postRows.filter((r) => (r.status ?? "approved") === st).length;
+    return {
+      counts: {
+        members: members.length, postsApproved: byStatus("approved"),
+        postsPending: byStatus("pending"), postsHidden: byStatus("hidden"),
+        postsRejected: byStatus("rejected"), comments: commentRows.length,
+        questions: questionRows.length, answers: answerRows.length,
+        stories: storyRows.length, banned: members.filter((m) => m.banned).length,
+      },
+      members: members.map((m) => ({
+        ...m, banned: Boolean(m.banned),
+        postCount: postRows.filter((r) => r.member_id === m.id).length,
+      })),
+      posts: db.posts.map((post) => postOut(db, post)),
+      comments: commentRows.map((c) => ({
+        id: c.id, postId: c.post_id, authorName: c.author_name, body: c.body,
+        createdAt: c.created_at,
+        postTitle: postRows.find((r) => r.id === c.post_id)?.title ?? "(মুছে ফেলা পোস্ট)",
+      })),
+      questions: questionRows.map((q) => ({
+        id: q.id, title: q.title, category: q.category, authorName: nameOf(q.member_id),
+        answerCount: answerRows.filter((a) => a.question_id === q.id).length,
+        createdAt: q.created_at,
+      })),
+      answers: answerRows.map((a) => ({
+        id: a.id, questionId: a.question_id, authorName: a.author_name, body: a.body,
+        createdAt: a.created_at,
+        questionTitle: questionRows.find((q) => q.id === a.question_id)?.title ?? "(মুছে ফেলা প্রশ্ন)",
+      })),
+      stories: storyRows.map((st) => ({
+        id: st.id, text: st.text, gradient: st.gradient, imageUrl: st.image_url,
+        authorName: nameOf(st.member_id), createdAt: st.created_at,
+      })),
+      settings,
+    };
+  },
+  async adminUpdateMember(args: { id: number; role?: string; pointsDelta?: number; banned?: boolean }) {
+    const meAdmin = await requireAdmin();
+    if (args.id === meAdmin.id && (args.banned || (args.role && args.role !== "অ্যাডমিন"))) {
+      throw new Error("নিজের অ্যাডমিন ক্ষমতা নিজে সরানো বা নিজেকে ban করা যাবে না");
+    }
+    const patch: Record<string, unknown> = {};
+    if (args.role) patch.role = args.role;
+    if (args.banned !== undefined) patch.banned = args.banned;
+    if (args.pointsDelta) {
+      const rows = await sbGet<MemberRow[]>(`members?id=eq.${args.id}&select=*&limit=1`);
+      if (!rows[0]) throw new Error("সদস্য পাওয়া যায়নি");
+      patch.points = Math.max(0, rows[0].points + args.pointsDelta);
+    }
+    let rows: MemberRow[];
+    try {
+      rows = await sb<MemberRow[]>(`members?id=eq.${args.id}`, {
+        method: "PATCH", headers: { Prefer: "return=representation" },
+        body: JSON.stringify(patch),
+      });
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("banned")) {
+        throw new Error("Ban চালু করতে আগে Supabase-এ admin-panel-update.sql রান করুন");
+      }
+      throw e;
+    }
+    if (!rows[0]) throw new Error("সদস্য আপডেট করা যায়নি — admin-panel-update.sql রান করা হয়েছে কিনা দেখুন");
+    if (args.id === meAdmin.id) myProfileCache = toMember(rows[0]);
+    return { ok: true };
+  },
+  async adminDelete(args: { kind: "comment" | "question" | "answer" | "story"; id: number }) {
+    await requireAdmin();
+    const table = { comment: "comments", question: "questions", answer: "answers", story: "stories" }[args.kind];
+    const rows = await sb<unknown[]>(`${table}?id=eq.${args.id}`, {
+      method: "DELETE", headers: { Prefer: "return=representation" },
+    });
+    if (!rows[0]) throw new Error("ডিলিট করা যায়নি — admin-panel-update.sql রান করা হয়েছে কিনা দেখুন");
+    return { ok: true };
+  },
+  async adminSetFeatured(args: { id: number; featured: boolean }) {
+    await requireAdmin();
+    const rows = await sb<PostRow[]>(`posts?id=eq.${args.id}`, {
+      method: "PATCH", headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ featured: args.featured }),
+    });
+    if (!rows[0]) throw new Error("পিন করা যায়নি — admin-panel-update.sql রান করা হয়েছে কিনা দেখুন");
+    return { ok: true };
+  },
+  async adminSaveSettings(args: SiteSettings) {
+    await requireAdmin();
+    try {
+      for (const [key, value] of [
+        ["announcement", args.announcement.trim()],
+        ["maintenance", args.maintenance ? "on" : "off"],
+      ] as const) {
+        await sb("site_settings?on_conflict=key", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify({ key, value, updated_at: nowIso() }),
+        });
+      }
+    } catch {
+      throw new Error("সেটিংস সেভ হয়নি — আগে Supabase-এ admin-panel-update.sql রান করুন");
+    }
     return { ok: true };
   },
 };
